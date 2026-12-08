@@ -2504,6 +2504,137 @@
       .remote-panel-status.is-error { color: #fca5a5; }
       body.remote-panel .session-bar { flex-wrap: wrap; }
       body.remote-panel .session-slide-hint { display: none; }
+      /* Commentary position: picture, On Air A/B and Cough above the targets. */
+      .commentary-stage[hidden] { display: none !important; }
+      .commentary-stage {
+        display: grid;
+        gap: 0.6rem;
+        padding: 0.5rem 0.5rem 0.25rem;
+        flex: none;
+      }
+      .commentary-picture {
+        position: relative;
+        width: min(100%, calc(min(56vh, 720px) * 16 / 9));
+        aspect-ratio: 16 / 9;
+        margin: 0 auto;
+        background: #000;
+        border-radius: 10px;
+        overflow: hidden;
+      }
+      /* The tally frame sits above the video. */
+      .commentary-picture::before {
+        content: "";
+        position: absolute;
+        inset: 0;
+        z-index: 3;
+        border: 4px solid transparent;
+        border-radius: inherit;
+        pointer-events: none;
+      }
+      .commentary-picture.live::before { border-color: #dc2626; }
+      .commentary-picture.held::before { border-color: #475569; }
+      .commentary-picture.no-picture::after {
+        content: "No picture feed configured";
+        position: absolute;
+        inset: 0;
+        display: grid;
+        place-items: center;
+        color: #64748b;
+      }
+      .commentary-picture .feed-video-panel {
+        position: absolute;
+        inset: 0;
+        width: 100%;
+        height: 100%;
+        max-height: none;
+        margin: 0;
+        border-radius: 0;
+      }
+      .commentary-picture .feed-video-panel video {
+        width: 100%;
+        height: 100%;
+        max-height: none;
+        object-fit: contain;
+      }
+      .commentary-tally {
+        position: absolute;
+        left: 12px;
+        top: 12px;
+        z-index: 4;
+        padding: 4px 10px;
+        border-radius: 6px;
+        background: #334155;
+        color: #e2e8f0;
+        font-size: 0.85rem;
+        font-weight: 700;
+      }
+      .commentary-picture.live .commentary-tally { background: #dc2626; color: #fff; }
+      .commentary-cam {
+        position: absolute;
+        right: 12px;
+        bottom: 12px;
+        z-index: 2;
+        display: grid;
+        gap: 4px;
+        width: 22%;
+        min-width: 120px;
+      }
+      .commentary-cam[hidden] { display: none; }
+      .commentary-cam video {
+        width: 100%;
+        aspect-ratio: 16 / 9;
+        object-fit: cover;
+        border: 2px solid rgba(255, 255, 255, 0.75);
+        border-radius: 6px;
+        background: #1b2333;
+      }
+      .commentary-cam button,
+      .commentary-cam [role="status"] {
+        padding: 3px 6px;
+        border: 1px solid rgba(148, 163, 184, 0.4);
+        border-radius: 5px;
+        background: rgba(2, 6, 23, 0.75);
+        color: #e2e8f0;
+        font-size: 0.75rem;
+        overflow-wrap: anywhere;
+      }
+      .commentary-buttons {
+        display: grid;
+        grid-auto-flow: column;
+        grid-auto-columns: minmax(0, 1fr);
+        gap: 0.6rem;
+      }
+      .commentary-btn {
+        display: grid;
+        align-content: center;
+        justify-items: center;
+        gap: 2px;
+        min-height: 5rem;
+        padding: 0.4rem 0.25rem;
+        border: 2px solid #334155;
+        border-radius: 12px;
+        background: #1f2937;
+        color: #e2e8f0;
+        font: inherit;
+        cursor: pointer;
+        user-select: none;
+        -webkit-user-select: none;
+        touch-action: none;
+      }
+      .commentary-btn[hidden] { display: none; }
+      .commentary-btn strong { font-size: clamp(0.95rem, 2.4vw, 1.4rem); letter-spacing: 0.02em; white-space: nowrap; }
+      .commentary-btn small { color: #94a3b8; font-size: 0.8rem; }
+      .commentary-btn:focus-visible { outline: 2px solid #93c5fd; outline-offset: 2px; }
+      .commentary-onair.selected { background: #7f1d1d; border-color: #dc2626; }
+      .commentary-onair.live { background: #dc2626; border-color: #fca5a5; }
+      .commentary-onair.selected small { color: #fee2e2; }
+      .commentary-cough.pressed,
+      .commentary-cough.active { background: #78350f; border-color: #f59e0b; }
+      body.commentary-mode details:has(#voice-trigger-controls),
+      body.commentary-no-latch .processing-options:has(#toggle-lock-multiple-targets),
+      body.commentary-no-latch .processing-options:has(#toggle-tap-to-lock) {
+        display: none;
+      }
     </style>
     <link rel="stylesheet" href="/feedVideo.css">
 </head>
@@ -2910,6 +3041,7 @@
         </div>
       </div>
 
+      <section id="commentary-stage" class="commentary-stage" aria-label="Commentary" hidden></section>
       <ul id="targets-list"></ul>
       <div class="reply-bar">
         <button
@@ -3079,6 +3211,7 @@
   <script src="/clientDeviceStatus.js"></script>
   <script src="/targetLayers.js"></script>
   <script src="/feedVideo.js"></script>
+  <script src="/commentaryClient.js"></script>
   <script src="/targetEditor.js"></script>
   <script src="/client.js"></script>
   <script>

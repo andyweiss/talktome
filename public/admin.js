@@ -1174,6 +1174,58 @@ function bindBridgeAutoSave(form) {
   form.addEventListener('submit', event => { event.preventDefault(); change(document.activeElement); });
 }
 
+// Commentary position: auto-saved like the bridge endpoint, and mutually
+// exclusive with it (the server enforces this too).
+function initializeCommentaryForms() {
+  const module = globalThis.TalktomeAdminCommentary;
+  if (!module) return;
+  document.querySelectorAll('[data-commentary-user-id]').forEach((form) => {
+    if (form.dataset.commentaryReady === 'true') return;
+    form.dataset.commentaryReady = 'true';
+    const id = Number(form.dataset.commentaryUserId);
+    const enabledToggle = document.getElementById(`commentary-enabled-${id}`);
+    const options = document.getElementById(`commentary-options-${id}`);
+    const bridgeToggle = document.getElementById(`bridge-enabled-${id}`);
+    const syncExclusive = () => {
+      const commentaryOn = Boolean(enabledToggle?.checked);
+      const bridgeOn = Boolean(bridgeToggle?.checked);
+      if (options) options.hidden = !commentaryOn;
+      if (enabledToggle) enabledToggle.disabled = bridgeOn && !commentaryOn;
+      const hint = document.getElementById(`commentary-bridge-hint-${id}`);
+      if (hint) hint.hidden = !(bridgeOn && !commentaryOn);
+      if (bridgeToggle) {
+        bridgeToggle.disabled = commentaryOn && !bridgeOn;
+        bridgeToggle.title = bridgeToggle.disabled ? 'Turn off the commentary position first' : '';
+      }
+    };
+    enabledToggle?.addEventListener('change', syncExclusive);
+    bridgeToggle?.addEventListener('change', syncExclusive);
+    syncExclusive();
+
+    const identity = `commentary-${id}`;
+    let saver = adminFormAutoSavers.get(identity);
+    if (!saver) {
+      saver = globalThis.TalktomeAdminAutoSave.create({
+        render: (text, retry) => renderAutoSaveFeedback(`commentary-auto-save-${id}`, text, retry),
+        save: (_key, value) => saveAdminJson(`/users/${id}/commentary`, value),
+        onSaved(_key, value) {
+          const item = currentAdminCatalog.users.find(user => Number(user.id) === id);
+          if (item) Object.assign(item, module.catalogPatch(value));
+          const badge = document.getElementById(`commentary-badge-${id}`);
+          if (value.enabled && !badge) {
+            const title = form.closest('.entity-detail-item')?.querySelector('.list-item-title');
+            title?.insertAdjacentHTML('beforeend', `<span class="badge commentary" id="commentary-badge-${id}">Commentary</span>`);
+          } else if (!value.enabled) badge?.remove();
+        },
+      });
+      adminFormAutoSavers.set(identity, saver);
+    }
+    const save = () => saver.request('route', () => module.read(form, id));
+    form.addEventListener('change', save);
+    form.addEventListener('submit', (event) => { event.preventDefault(); save(); });
+  });
+}
+
 function initializeBridgeEndpointForms() {
   document.querySelectorAll('[data-bridge-config-user-id], [data-bridge-config-key]').forEach((form) => {
     const formKey = form.dataset.bridgeConfigKey || form.dataset.bridgeConfigUserId;
@@ -3252,6 +3304,7 @@ async function renderUserList(users, conferences, feeds, bridges = currentBridge
     const isSuperadmin = Boolean(user.is_superadmin);
     const isGuestProfile = Boolean(user.is_guest_profile);
     const isBridgeEndpoint = Boolean(user.bridge_enabled);
+    const isCommentaryPosition = Boolean(Number(user.commentary_enabled));
     const adminBadge = isSuperadmin
       ? '<span class="badge superadmin">Superadmin</span>'
       : isAdmin
@@ -3262,6 +3315,9 @@ async function renderUserList(users, conferences, feeds, bridges = currentBridge
       : '';
     const bridgeBadge = isBridgeEndpoint
       ? '<span class="badge bridge">Bridge</span>'
+      : '';
+    const commentaryBadge = isCommentaryPosition
+      ? `<span class="badge commentary" id="commentary-badge-${user.id}">Commentary</span>`
       : '';
     const adminToggle = adminState.isAuthenticated
       ? isSuperadmin
@@ -3302,7 +3358,7 @@ async function renderUserList(users, conferences, feeds, bridges = currentBridge
         <div class="nested-block user-bridge-controls" data-bridge-audio-port="user:${user.id}">
           <form class="bridge-config-form" id="bridge-config-${user.id}" data-bridge-config-user-id="${user.id}">
             <label class="admin-switch bridge-input-switch" for="bridge-enabled-${user.id}">
-              <input type="checkbox" id="bridge-enabled-${user.id}" role="switch" ${isBridgeEndpoint ? 'checked' : ''}>
+              <input type="checkbox" id="bridge-enabled-${user.id}" role="switch" ${isBridgeEndpoint ? 'checked' : ''} ${isCommentaryPosition && !isBridgeEndpoint ? 'disabled title="Turn off the commentary position first"' : ''}>
               <span class="admin-switch__track" aria-hidden="true"></span>
               <span>Use this user as bridge endpoint</span>
             </label>
@@ -3405,11 +3461,15 @@ async function renderUserList(users, conferences, feeds, bridges = currentBridge
           <ul id="user-targets-${user.id}"></ul>
         </div>
       `;
+    const commentaryControls = !isSuperadmin && !isGuestProfile && globalThis.TalktomeAdminCommentary
+      ? globalThis.TalktomeAdminCommentary.render(user, { users, conferences, feeds })
+      : '';
     const detailControls = targetControls || bridgeControls
       ? `
         <div class="nested" id="user-nested-${user.id}" onclick="event.stopPropagation()">
           ${targetControls}
           ${bridgeControls}
+          ${commentaryControls}
         </div>
       `
       : '';
@@ -3421,6 +3481,7 @@ async function renderUserList(users, conferences, feeds, bridges = currentBridge
           ${adminBadge}
           ${guestBadge}
           ${bridgeBadge}
+          ${commentaryBadge}
         </div>
         <div class="inline-controls" onclick="event.stopPropagation()">
           ${copyLoginButton}
@@ -3468,6 +3529,7 @@ async function renderUserList(users, conferences, feeds, bridges = currentBridge
     console.warn(`Failed to load targets for ${user.name}:`, result.reason);
   });
   initializeBridgeEndpointForms();
+  initializeCommentaryForms();
   await syncEntityMasterDetail('users', visibleUsers);
   syncStopTransmissionButtons();
 }

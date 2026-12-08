@@ -820,6 +820,25 @@
         color: #bfdbfe;
       }
 
+      .badge.commentary {
+        background: rgba(220, 38, 38, 0.18);
+        color: #fecaca;
+      }
+
+      .user-bridge-controls + .user-commentary-controls {
+        margin-top: 0.65rem;
+      }
+
+      .commentary-hint {
+        margin: 0.4rem 0 0;
+        color: var(--muted);
+        font-size: 0.85rem;
+      }
+
+      .commentary-latch-field {
+        align-self: end;
+      }
+
       details {
         border: 1px solid var(--border);
         border-radius: 10px;
@@ -5146,6 +5165,7 @@
     <script src="/bridgeTalkTrigger.js"></script>
     <script src="/targetPicker.js"></script>
     <script src="/adminAutoSave.js"></script>
+    <script src="/adminCommentary.js"></script>
     <script src="/targetEditor.js"></script>
     <script src="admin.js"></script>
   </body>

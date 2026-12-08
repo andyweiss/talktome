@@ -1,0 +1,98 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const { createView, tallyText } = require('../public/commentaryClient');
+
+// Small fake DOM, in the style of tests/feedVideo.test.js.
+function element(tag) {
+  const listeners = new Map();
+  const node = {
+    tagName: tag, children: [], parentNode: null, hidden: false, dataset: {}, attributes: {}, textContent: '', className: '',
+    classList: {
+      set: new Set(),
+      add(c) { this.set.add(c); }, remove(c) { this.set.delete(c); },
+      toggle(c, on) { if (on ?? !this.set.has(c)) this.set.add(c); else this.set.delete(c); },
+      contains(c) { return this.set.has(c); },
+    },
+    setAttribute(k, v) { this.attributes[k] = String(v); }, getAttribute(k) { return this.attributes[k]; },
+    addEventListener(type, fn) { listeners.set(type, [...(listeners.get(type) || []), fn]); },
+    dispatch(type, event = {}) { for (const fn of listeners.get(type) || []) fn({ preventDefault() {}, ...event }); },
+    append(...nodes) { for (const n of nodes) { n.parentNode?.children.splice(n.parentNode.children.indexOf(n), 1); n.parentNode = node; node.children.push(n); } },
+    insertBefore(n, next) { node.append(n); },
+    querySelector(sel) { return node.children.find(c => c.tagName === sel) || null; },
+  };
+  return node;
+}
+function setup() {
+  const ids = new Map();
+  const body = element('body');
+  const stage = element('section'); stage.hidden = true; ids.set('commentary-stage', stage);
+  const banner = element('div');
+  for (const id of ['feed-video-source', 'feed-video-preview', 'feed-video-status']) { const n = element('x'); n.id = id; banner.append(n); ids.set(id, n); }
+  const doc = { body, getElementById: id => ids.get(id) || null, createElement: element };
+  const calls = [];
+  const feedVideo = {
+    pin: (key, container) => calls.push(['pin', key, Boolean(container)]),
+    unpin: key => calls.push(['unpin', key]),
+    setPublishFeed: (id, allowed) => calls.push(['publish', id, allowed]),
+  };
+  const intents = [];
+  const view = createView({ doc, feedVideo, onIntent: i => intents.push(i) });
+  return { view, doc, stage, banner, calls, intents, ids };
+}
+const state = (extra = {}) => ({ selected: null, live: null, mutedBy: null, cough: false, camAudioLive: false,
+  outputs: { a: { label: 'SRF 1', available: true }, b: { label: 'Interpreter', available: false } }, ...extra });
+const config = (extra = {}) => ({ enabled: true, pictureFeedId: 4, camFeedId: 5, camVideoAllowed: true, allowLatch: false, state: state(), ...extra });
+
+test('tally text follows the server state', () => {
+  assert.equal(tallyText(state()), 'OFF AIR');
+  assert.equal(tallyText(state({ selected: 'a', live: 'a' })), 'ON AIR · SRF 1');
+  assert.equal(tallyText(state({ selected: 'a', mutedBy: 'cough' })), 'SRF 1 muted · cough');
+  assert.equal(tallyText(state({ selected: 'a', mutedBy: 'intercom' })), 'SRF 1 muted · intercom');
+});
+
+test('activating pins the picture, borrows the camera controls and publishes the comm cam', () => {
+  const { view, doc, stage, banner, calls, ids } = setup();
+  view.apply(config());
+  assert.equal(stage.hidden, false);
+  assert(doc.body.classList.contains('commentary-mode'));
+  assert.deepEqual(calls, [['pin', 'feed-4', true], ['publish', 5, true]]);
+  assert.notEqual(ids.get('feed-video-source').parentNode, banner, 'camera button moved into the stage');
+  assert.equal(view.allowLatch(), false);
+
+  calls.length = 0;
+  view.apply({ enabled: false });
+  assert.equal(stage.hidden, true);
+  assert(!doc.body.classList.contains('commentary-mode'));
+  assert.deepEqual(calls, [['unpin', 'feed-4'], ['publish', null, false]]);
+  assert.equal(ids.get('feed-video-source').parentNode, banner, 'camera button returned');
+  assert.equal(view.isActive(), false);
+});
+
+test('buttons send intents and render the server state', () => {
+  const { view, stage, intents } = setup();
+  view.apply(config());
+  const [picture, row] = stage.children;
+  const [a, b, cough] = row.children;
+  assert.equal(b.hidden, true, 'On Air B is hidden when not configured');
+  a.dispatch('click');
+  cough.dispatch('pointerdown', { pointerId: 1 });
+  cough.dispatch('pointerup');
+  cough.dispatch('lostpointercapture');
+  assert.deepEqual(intents, [{ type: 'toggle', output: 'a' }, { type: 'cough', active: true }, { type: 'cough', active: false }]);
+
+  view.setState(state({ selected: 'a', live: 'a' }));
+  assert(a.classList.contains('live'));
+  assert.equal(a.getAttribute('aria-pressed'), 'true');
+  assert(picture.classList.contains('live'));
+  view.setState(state({ selected: 'a', mutedBy: 'intercom' }));
+  assert(!a.classList.contains('live'));
+  assert(picture.classList.contains('held'));
+  assert.equal(picture.children[0].textContent, 'SRF 1 muted · intercom');
+});
+
+test('no comm cam feed: camera controls stay in the feed banner and nothing is published', () => {
+  const { view, calls, ids, banner } = setup();
+  view.apply(config({ camFeedId: null, pictureFeedId: null }));
+  assert.deepEqual(calls, [['publish', null, false]]);
+  assert.equal(ids.get('feed-video-source').parentNode, banner);
+});

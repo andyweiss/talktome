@@ -3940,10 +3940,13 @@ document.addEventListener("DOMContentLoaded", () => {
   const stoppedFeedKeys = new Set();
   const listenOnlyConferenceKeys = new Set();
   const activeFeedKeys = new Set();
+  let commentaryView = null;
+  const commentaryMediaReady = () => Boolean(commentaryView?.isActive() && mediaInitialized
+    && sendTransport && !sendTransport.closed);
   const feedVideo = window.TalktomeFeedVideo.createController({
     socket, getSession: () => session, getDevice: () => device,
     getSendTransport: () => sendTransport, getRecvTransport: () => recvTransport,
-    isStreaming: () => feedStreaming, isStopped: key => stoppedFeedKeys.has(key),
+    isStreaming: () => feedStreaming || commentaryMediaReady(), isStopped: key => stoppedFeedKeys.has(key),
     enabled: !remotePanel,
     onLayoutChange: (anchorKey) => {
       const list = document.getElementById('targets-list');
@@ -3962,6 +3965,119 @@ document.addEventListener("DOMContentLoaded", () => {
 
   socket.on('feed-video-permission-updated', ({ allowed } = {}) => {
     if (session?.kind === 'feed') feedVideo.setAllowed(allowed === true);
+  });
+
+  // ---- Commentary position -------------------------------------------------
+  // The server owns the On Air state. This client only sends intents, shows
+  // the pushed state, keeps its talk stream running (the server forwards or
+  // blocks it) and publishes the comm cam feed.
+  commentaryView = remotePanel || !window.TalktomeCommentary ? null : window.TalktomeCommentary.createView({
+    doc: document,
+    feedVideo,
+    onIntent: sendCommentaryIntent,
+    onLayoutChange: () => schedulePttButtonSizing(),
+  });
+  let commentaryCamAudio = null; // { producer, feedId, sourceTrack }
+  let commentaryCamAudioPending = false;
+
+  function commentaryActive() {
+    return Boolean(commentaryView?.isActive());
+  }
+
+  function commentaryLatchBlocked() {
+    return commentaryActive() && !commentaryView.allowLatch();
+  }
+
+  function sendCommentaryIntent(intent) {
+    if (!socket.connected) return;
+    socket.emit('commentary-intent', intent, (response = {}) => {
+      if (response?.state) commentaryView?.setState(response.state);
+    });
+  }
+
+  function applyCommentaryConfig(config) {
+    if (!commentaryView) return;
+    const active = Boolean(config?.enabled) && session?.kind === 'user';
+    commentaryView.apply(active ? config : { enabled: false });
+    document.body.classList.toggle('commentary-no-latch', commentaryLatchBlocked());
+    if (active) {
+      if (voiceTriggerEnabled) setVoiceTriggerEnabled(false, { persist: false });
+      if (commentaryLatchBlocked() && hasActiveTalkLocks()) handleStopTalking({ suppressLockRestore: true });
+      ensureCommentaryMicLive('commentary-config');
+    } else {
+      syncCommentaryCamAudio().catch(() => {});
+    }
+    updateVoiceTriggerControlsState?.();
+  }
+
+  // Keeps the talk producer and mic running for a commentary position. The
+  // server pauses forwarding whenever nothing may be heard.
+  async function ensureCommentaryMicLive(reason = 'commentary') {
+    if (!commentaryActive() || !mediaInitialized) return;
+    const talkProducer = producer && !producer.closed ? producer : await ensureWarmTalkProducer(reason);
+    if (!commentaryActive() || !talkProducer || talkProducer.closed) return;
+    if (micTrack) micTrack.enabled = true;
+    if (userProcessingChain?.outputTrack) userProcessingChain.outputTrack.enabled = true;
+    try { if (talkProducer.paused) talkProducer.resume(); } catch {}
+    await syncCommentaryCamAudio();
+  }
+
+  function closeCommentaryCamAudio() {
+    const current = commentaryCamAudio;
+    commentaryCamAudio = null;
+    if (!current) return;
+    if (!current.producer.closed) {
+      notifyServerProducerClosed(current.producer.id, { context: 'commentary-cam-audio' });
+      try { current.producer.close(); } catch {}
+    }
+    try { current.track?.stop(); } catch {}
+  }
+
+  // The comm cam feed carries a copy of the mic. The server keeps it paused
+  // unless the On Air output selected for the comm cam is live.
+  async function syncCommentaryCamAudio() {
+    const config = commentaryView?.config();
+    const feedId = commentaryActive() && config?.camFeedId != null ? Number(config.camFeedId) : null;
+    const sourceTrack = producer && !producer.closed ? producer.track : null;
+    const current = commentaryCamAudio;
+    if (current && (current.feedId !== feedId || current.sourceTrack !== sourceTrack || current.producer.closed)) {
+      closeCommentaryCamAudio();
+    }
+    if (feedId == null || !sourceTrack || commentaryCamAudio || commentaryCamAudioPending) return;
+    if (!sendTransport || sendTransport.closed) return;
+    commentaryCamAudioPending = true;
+    let track = null;
+    try {
+      const profile = QUALITY_PROFILES[currentQualityKey()] || QUALITY_PROFILES['low-latency'];
+      track = sourceTrack.clone();
+      track.enabled = true;
+      const created = await sendTransport.produce({
+        track,
+        appData: { type: 'feed', id: feedId },
+        codecOptions: profile?.codecOptions ? { ...profile.codecOptions } : undefined,
+        encodings: profile?.encodings ? profile.encodings.map(enc => ({ ...enc })) : undefined,
+        stopTracks: true,
+      });
+      if (!commentaryActive() || Number(commentaryView.config()?.camFeedId) !== feedId) {
+        notifyServerProducerClosed(created.id, { context: 'commentary-cam-audio-stale' });
+        created.close();
+        return;
+      }
+      commentaryCamAudio = { producer: created, feedId, sourceTrack, track };
+      created.on('transportclose', () => { if (commentaryCamAudio?.producer === created) commentaryCamAudio = null; });
+    } catch (error) {
+      try { track?.stop(); } catch {}
+      console.warn('Comm cam audio unavailable:', error);
+    } finally {
+      commentaryCamAudioPending = false;
+    }
+  }
+
+  socket.on('commentary-config-updated', (config = {}) => applyCommentaryConfig(config));
+  socket.on('commentary-state', (state = {}) => {
+    commentaryView?.setState(state);
+    // A finished intercom release may have paused the local producer.
+    if (commentaryActive()) ensureCommentaryMicLive('commentary-state').catch(() => {});
   });
 
   const incomingLevelMonitor = window.TalktomeIncomingAudioLevels.createMonitor({
@@ -4912,6 +5028,7 @@ let cachedOperatorTargets = null;
 
   function showSlideToLockHint(targetKey) {
     if (slideHintShown || !targetKey || String(targetKey).startsWith('feed-')) return;
+    if (commentaryLatchBlocked()) return; // latching is off for this commentary position
     slideHintShown = true;
 
     if (slideHintTimeoutId) {
@@ -5280,6 +5397,7 @@ let cachedOperatorTargets = null;
 
   async function pauseTalkProducer(producerToPause) {
     if (!producerToPause || producerToPause.closed) return;
+    if (commentaryActive()) return; // On Air routing is enforced by the server.
     try { producerToPause.pause?.(); } catch {}
     await emitSocketAck('pause-producer', { producerId: producerToPause.id });
   }
@@ -6884,6 +7002,10 @@ let cachedOperatorTargets = null;
       if (isOperatorSession() && session.kind === 'user' && micTrack?.readyState === 'live') {
         await ensureWarmTalkProducer('media-initialized');
       }
+      if (commentaryActive()) {
+        ensureCommentaryMicLive('media-initialized').catch(() => {});
+        feedVideo.startSending();
+      }
     })();
 
     try {
@@ -6899,6 +7021,7 @@ let cachedOperatorTargets = null;
   function closeMediaTransportState() {
     mediaStateGeneration += 1;
     feedVideo.stopSending();
+    closeCommentaryCamAudio();
     feedVideo.resetReceiving();
     stopMediaNetworkStatsReporting();
     try {
@@ -7253,6 +7376,7 @@ let cachedOperatorTargets = null;
             applyPersistedTargetAudioStates(registration.targetAudioStates || []);
             if (registration.userAudioSettings) applyUserAudioSettings(registration.userAudioSettings);
             else persistUserAudioSettingsHandler();
+            applyCommentaryConfig(registration.commentary);
           }
           applyRegisteredProductionState(session, registration);
           const registeredProduction = (session.productions || []).find((production) => (
@@ -7532,6 +7656,7 @@ let cachedOperatorTargets = null;
       applyPersistedTargetAudioStates(reg.targetAudioStates || []);
       if (reg.userAudioSettings) applyUserAudioSettings(reg.userAudioSettings);
       else persistUserAudioSettingsHandler();
+      applyCommentaryConfig(reg.commentary);
     }
 
     clearStoredGuestSession();
@@ -9018,7 +9143,7 @@ function emitTargetAudioStateSnapshot(reason = 'target-audio-state') {
 
   async function startVoiceTriggerMonitoring() {
     if (remotePanel) return;
-    if (!voiceTriggerEnabled || !isOperatorSession() || session.kind === 'feed') {
+    if (!voiceTriggerEnabled || !isOperatorSession() || session.kind === 'feed' || commentaryActive()) {
       stopVoiceTriggerMonitoring();
       return;
     }
@@ -11991,6 +12116,7 @@ function emitTargetAudioStateSnapshot(reason = 'target-audio-state') {
   }
 
   function activateTalkLock(target, button) {
+    if (commentaryLatchBlocked()) return;
     if (remotePanel) {
       remotePanel.command({ kind: 'talk', action: 'lock', ...remoteTarget(target) });
       return;
@@ -12102,6 +12228,7 @@ function emitTargetAudioStateSnapshot(reason = 'target-audio-state') {
   }
 
   function toggleTalkLock(target) {
+    if (commentaryLatchBlocked()) return;
     if (!isOperatorSession()) return;
     if (!target) return;
     const talkBtn = findTalkButtonForTarget(target);
@@ -12524,11 +12651,15 @@ function emitTargetAudioStateSnapshot(reason = 'target-audio-state') {
       });
     }
 
-    if (micTrack && !settingsMenuOpen && !(voiceTriggerEnabled && isOperatorSession())) {
-      micTrack.enabled = false;
-    }
-    if (userProcessingChain?.outputTrack) {
-      userProcessingChain.outputTrack.enabled = false;
+    if (commentaryActive()) {
+      ensureCommentaryMicLive('commentary-intercom-released').catch(() => {});
+    } else {
+      if (micTrack && !settingsMenuOpen && !(voiceTriggerEnabled && isOperatorSession())) {
+        micTrack.enabled = false;
+      }
+      if (userProcessingChain?.outputTrack) {
+        userProcessingChain.outputTrack.enabled = false;
+      }
     }
 
     scheduleMicCleanup();
