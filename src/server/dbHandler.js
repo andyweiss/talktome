@@ -4,6 +4,7 @@ const crypto = require('crypto');
 const { normalize: normalizeUserAudioSettings } = require('../../public/userAudioSettings');
 const bridgeAudioLevels = require('../../public/bridgeAudioLevels');
 const bridgeTalkTrigger = require('../../public/bridgeTalkTrigger');
+const { normalizeCommentaryConfig } = require('./commentaryState');
 const targetColors = new Set(require('../../public/targetColors.json').map(({ value }) => value));
 const { loginNameKey, assertUniqueLoginNames } = require('./loginNames');
 
@@ -250,9 +251,19 @@ function getAllUsers() {
       user_bridge_endpoints.trigger_target_id AS bridge_trigger_target_id,
       user_bridge_endpoints.trigger_targets AS bridge_trigger_targets,
       COALESCE(user_bridge_endpoints.trigger_threshold_db, -45) AS bridge_trigger_threshold_db,
-      user_bridge_endpoints.updated_at AS bridge_updated_at
+      user_bridge_endpoints.updated_at AS bridge_updated_at,
+      COALESCE(user_commentary.enabled, 0) AS commentary_enabled,
+      user_commentary.picture_feed_id AS commentary_picture_feed_id,
+      user_commentary.cam_feed_id AS commentary_cam_feed_id,
+      COALESCE(user_commentary.cam_audio, 'a') AS commentary_cam_audio,
+      user_commentary.onair_a_target AS commentary_onair_a_target,
+      COALESCE(user_commentary.onair_a_label, '') AS commentary_onair_a_label,
+      user_commentary.onair_b_target AS commentary_onair_b_target,
+      COALESCE(user_commentary.onair_b_label, '') AS commentary_onair_b_label,
+      COALESCE(user_commentary.allow_latch, 0) AS commentary_allow_latch
     FROM users
     LEFT JOIN user_bridge_endpoints ON user_bridge_endpoints.user_id = users.id
+    LEFT JOIN user_commentary ON user_commentary.user_id = users.id
     ORDER BY users.is_guest_profile, users.name COLLATE NOCASE
   `).all();
 }
@@ -282,9 +293,19 @@ function getUserById(id) {
       user_bridge_endpoints.trigger_target_id AS bridge_trigger_target_id,
       user_bridge_endpoints.trigger_targets AS bridge_trigger_targets,
       COALESCE(user_bridge_endpoints.trigger_threshold_db, -45) AS bridge_trigger_threshold_db,
-      user_bridge_endpoints.updated_at AS bridge_updated_at
+      user_bridge_endpoints.updated_at AS bridge_updated_at,
+      COALESCE(user_commentary.enabled, 0) AS commentary_enabled,
+      user_commentary.picture_feed_id AS commentary_picture_feed_id,
+      user_commentary.cam_feed_id AS commentary_cam_feed_id,
+      COALESCE(user_commentary.cam_audio, 'a') AS commentary_cam_audio,
+      user_commentary.onair_a_target AS commentary_onair_a_target,
+      COALESCE(user_commentary.onair_a_label, '') AS commentary_onair_a_label,
+      user_commentary.onair_b_target AS commentary_onair_b_target,
+      COALESCE(user_commentary.onair_b_label, '') AS commentary_onair_b_label,
+      COALESCE(user_commentary.allow_latch, 0) AS commentary_allow_latch
     FROM users
     LEFT JOIN user_bridge_endpoints ON user_bridge_endpoints.user_id = users.id
+    LEFT JOIN user_commentary ON user_commentary.user_id = users.id
     WHERE users.id = ?
   `).get(id);
 }
@@ -1293,6 +1314,12 @@ function exportDatabaseSnapshot() {
       FROM user_bridge_endpoints
       ORDER BY user_id
     `).all(),
+    userCommentary: db.prepare(`
+      SELECT user_id, enabled, picture_feed_id, cam_feed_id, cam_audio,
+        onair_a_target, onair_a_label, onair_b_target, onair_b_label, allow_latch, updated_at
+      FROM user_commentary
+      ORDER BY user_id
+    `).all(),
     feedBridgeEndpoints: db.prepare(`
       SELECT
         feed_id,
@@ -1326,6 +1353,7 @@ function importDatabaseSnapshot(snapshot) {
   const userTargetOrder = Array.isArray(snapshot.userTargetOrder) ? snapshot.userTargetOrder : [];
   const userTargetAudioState = Array.isArray(snapshot.userTargetAudioState) ? snapshot.userTargetAudioState : [];
   const userBridgeEndpoints = Array.isArray(snapshot.userBridgeEndpoints) ? snapshot.userBridgeEndpoints : [];
+  const userCommentary = Array.isArray(snapshot.userCommentary) ? snapshot.userCommentary : [];
   const feedBridgeEndpoints = Array.isArray(snapshot.feedBridgeEndpoints) ? snapshot.feedBridgeEndpoints : [];
   const productions = Array.isArray(snapshot.productions) ? snapshot.productions : [];
   const productionUsers = Array.isArray(snapshot.productionUsers) ? snapshot.productionUsers : [];
@@ -1356,6 +1384,7 @@ function importDatabaseSnapshot(snapshot) {
   const restore = db.transaction(() => {
     db.prepare('DELETE FROM browser_sessions').run();
     db.prepare('DELETE FROM user_bridge_endpoints').run();
+    db.prepare('DELETE FROM user_commentary').run();
     db.prepare('DELETE FROM feed_bridge_endpoints').run();
     db.prepare('DELETE FROM production_user_conference').run();
     db.prepare('DELETE FROM production_target_colors').run();
@@ -1681,6 +1710,10 @@ function importDatabaseSnapshot(snapshot) {
       const levels = bridgeAudioLevels.normalize(typeof row.audio_levels === 'string' ? JSON.parse(row.audio_levels) : row.audio_levels);
       updateBridgePortAudioLevel('user', Number(row.user_id), 'input', levels.input);
       updateBridgePortAudioLevel('user', Number(row.user_id), 'output', levels.output);
+    });
+
+    userCommentary.forEach((row) => {
+      writeUserCommentary(Number(row.user_id), row, String(row.updated_at || new Date().toISOString()));
     });
 
     feedBridgeEndpoints.forEach((row) => {
@@ -2076,6 +2109,57 @@ function updateUserBridgeEndpoint(userId, config = {}) {
   return result.changes > 0;
 }
 
+const upsertUserCommentaryStmt = db.prepare(`
+  INSERT INTO user_commentary (
+    user_id, enabled, picture_feed_id, cam_feed_id, cam_audio,
+    onair_a_target, onair_a_label, onair_b_target, onair_b_label, allow_latch, updated_at
+  )
+  VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  ON CONFLICT(user_id) DO UPDATE SET
+    enabled = excluded.enabled,
+    picture_feed_id = excluded.picture_feed_id,
+    cam_feed_id = excluded.cam_feed_id,
+    cam_audio = excluded.cam_audio,
+    onair_a_target = excluded.onair_a_target,
+    onair_a_label = excluded.onair_a_label,
+    onair_b_target = excluded.onair_b_target,
+    onair_b_label = excluded.onair_b_label,
+    allow_latch = excluded.allow_latch,
+    updated_at = excluded.updated_at
+`);
+
+const feedExistsStmt = db.prepare('SELECT 1 FROM feeds WHERE id = ?');
+
+// Stores a commentary position config (already validated by the caller).
+// Feed ids that no longer exist are stored as NULL so foreign keys hold.
+function writeUserCommentary(userId, config, updatedAt = new Date().toISOString()) {
+  const normalized = normalizeCommentaryConfig(config);
+  const feedOrNull = id => (id != null && feedExistsStmt.get(id) ? id : null);
+  const targetJson = target => (target ? JSON.stringify(target) : null);
+  upsertUserCommentaryStmt.run(
+    Number(userId),
+    normalized.enabled ? 1 : 0,
+    feedOrNull(normalized.pictureFeedId),
+    feedOrNull(normalized.camFeedId),
+    normalized.camAudio,
+    targetJson(normalized.outputs.a.target),
+    String(config.onAirALabel ?? config.onair_a_label ?? '').trim().slice(0, 24),
+    targetJson(normalized.outputs.b.target),
+    String(config.onAirBLabel ?? config.onair_b_label ?? '').trim().slice(0, 24),
+    normalized.allowLatch ? 1 : 0,
+    updatedAt
+  );
+  return normalized;
+}
+
+function updateUserCommentary(userId, config = {}) {
+  const numericUserId = Number(userId);
+  if (!Number.isInteger(numericUserId) || numericUserId < 1) {
+    throw new Error('Invalid user id');
+  }
+  return writeUserCommentary(numericUserId, config);
+}
+
 function updateFeedBridgeEndpoint(feedId, config = {}) {
   const numericFeedId = Number(feedId);
   if (!Number.isInteger(numericFeedId) || numericFeedId < 1) {
@@ -2160,6 +2244,7 @@ function deleteUser(userId) {
   db.prepare('DELETE FROM user_target_order WHERE user_id = ?').run(userId);
   db.prepare('DELETE FROM user_conference WHERE user_id = ?').run(userId);
   db.prepare('DELETE FROM user_bridge_endpoints WHERE user_id = ?').run(userId);
+  db.prepare('DELETE FROM user_commentary WHERE user_id = ?').run(userId);
   db.prepare('DELETE FROM users WHERE id = ?').run(userId);
 }
 
@@ -2545,6 +2630,7 @@ module.exports = {
   updateUserTargetRearrangePermission,
   updateUserTargetAddRemovePermission,
   getBridgeEndpointsForDevice,
+  updateUserCommentary,
   getBridgePortAudioLevels,
   updateBridgePortAudioLevel,
   getFeedBridgeEndpointsForDevice,

@@ -208,6 +208,20 @@ db.exec(`
                                                           updated_at           TEXT    NOT NULL
     );
 
+    CREATE TABLE IF NOT EXISTS user_commentary (
+                                                          user_id           INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+                                                          enabled           INTEGER NOT NULL DEFAULT 0,
+                                                          picture_feed_id   INTEGER REFERENCES feeds(id) ON DELETE SET NULL,
+                                                          cam_feed_id       INTEGER REFERENCES feeds(id) ON DELETE SET NULL,
+                                                          cam_audio         TEXT    NOT NULL DEFAULT 'a',
+                                                          onair_a_target    TEXT,
+                                                          onair_a_label     TEXT    NOT NULL DEFAULT '',
+                                                          onair_b_target    TEXT,
+                                                          onair_b_label     TEXT    NOT NULL DEFAULT '',
+                                                          allow_latch       INTEGER NOT NULL DEFAULT 0,
+                                                          updated_at        TEXT    NOT NULL
+    );
+
     -- Remove obsolete Apple Push to Talk channels and device tokens on upgrade.
     DROP TABLE IF EXISTS apple_ptt_registrations;
     DROP TABLE IF EXISTS apple_ptt_channels;
