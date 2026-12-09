@@ -1,6 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { createView, tallyText } = require('../public/commentaryClient');
+const { createView, createTopbarAutoHide, tallyText } = require('../public/commentaryClient');
 
 // Small fake DOM, in the style of tests/feedVideo.test.js.
 function element(tag) {
@@ -56,7 +56,8 @@ test('activating pins the picture, borrows the camera controls and publishes the
   assert.equal(stage.hidden, false);
   assert(doc.body.classList.contains('commentary-mode'));
   assert.deepEqual(calls, [['pin', 'feed-4', true], ['publish', 5, true]]);
-  assert.notEqual(ids.get('feed-video-source').parentNode, banner, 'camera button moved into the stage');
+  assert.notEqual(ids.get('feed-video-preview').parentNode, banner, 'camera preview moved into the stage');
+  assert.equal(ids.get('feed-video-source').parentNode, banner, 'camera choice stays out of the picture (it is in the settings)');
   assert.equal(view.allowLatch(), false);
 
   calls.length = 0;
@@ -64,14 +65,15 @@ test('activating pins the picture, borrows the camera controls and publishes the
   assert.equal(stage.hidden, true);
   assert(!doc.body.classList.contains('commentary-mode'));
   assert.deepEqual(calls, [['unpin', 'feed-4'], ['publish', null, false]]);
-  assert.equal(ids.get('feed-video-source').parentNode, banner, 'camera button returned');
+  assert.equal(ids.get('feed-video-preview').parentNode, banner, 'camera preview returned');
   assert.equal(view.isActive(), false);
 });
 
 test('buttons send intents and render the server state', () => {
   const { view, stage, intents } = setup();
   view.apply(config());
-  const [picture, row] = stage.children;
+  const [area, row] = stage.children;
+  const [picture] = area.children;
   const [a, b, cough] = row.children;
   assert.equal(b.hidden, true, 'On Air B is hidden when not configured');
   a.dispatch('click');
@@ -95,4 +97,34 @@ test('no comm cam feed: camera controls stay in the feed banner and nothing is p
   view.apply(config({ camFeedId: null, pictureFeedId: null }));
   assert.deepEqual(calls, [['publish', null, false]]);
   assert.equal(ids.get('feed-video-source').parentNode, banner);
+});
+
+test('top bar opens at the top edge, stays while hovered or pinned and closes after leaving', () => {
+  const body = element('body');
+  const docListeners = [];
+  const doc = { body, createElement: element, addEventListener: (type, fn) => docListeners.push([type, fn]) };
+  const bar = element('div'); bar.contains = node => node === bar;
+  const timers = [];
+  let pinned = false;
+  const topbar = createTopbarAutoHide({ doc, bar, isPinnedOpen: () => pinned,
+    setTimer: (fn) => { timers.push(fn); return timers.length; }, clearTimer: () => {} });
+  const runTimers = () => { const pending = timers.splice(0); pending.forEach(fn => fn()); };
+  const open = () => body.classList.contains('commentary-topbar-open');
+
+  topbar.zone.dispatch('pointerenter');
+  assert(open(), 'edge opens the bar');
+  bar.dispatch('pointerenter');
+  bar.dispatch('pointerleave');
+  pinned = true;
+  runTimers();
+  assert(open(), 'settings menu keeps it open');
+  pinned = false;
+  runTimers();
+  assert(!open(), 'closes once nothing holds it');
+
+  topbar.zone.dispatch('pointerdown');
+  assert(open(), 'touch: tap on the edge opens');
+  docListeners.find(([type]) => type === 'pointerdown')[1]({ target: {} });
+  runTimers();
+  assert(!open(), 'touch: tap elsewhere closes');
 });

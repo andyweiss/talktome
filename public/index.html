@@ -2507,16 +2507,27 @@
       /* Commentary position: picture, On Air A/B and Cough above the targets. */
       .commentary-stage[hidden] { display: none !important; }
       .commentary-stage {
+        display: flex;
+        flex-direction: column;
+        gap: 0.4rem;
+        flex: 1 1 auto;
+        min-height: 0;
+        padding: 0.4rem 0.4rem 0;
+      }
+      .commentary-picture-area {
+        flex: 1 1 auto;
+        min-height: 8rem;
+        container-type: size;
         display: grid;
-        gap: 0.6rem;
-        padding: 0.5rem 0.5rem 0.25rem;
-        flex: none;
+        /* Width-limited (phone): spare height goes above the picture, so the
+           picture, buttons and targets stay together. */
+        place-items: end center;
       }
       .commentary-picture {
         position: relative;
-        width: min(100%, calc(min(56vh, 720px) * 16 / 9));
+        width: min(100cqw, calc(100cqh * 16 / 9));
         aspect-ratio: 16 / 9;
-        margin: 0 auto;
+        margin: 0;
         background: #000;
         border-radius: 10px;
         overflow: hidden;
@@ -2579,7 +2590,8 @@
         width: 22%;
         min-width: 120px;
       }
-      .commentary-cam[hidden] { display: none; }
+      .commentary-cam[hidden],
+      .commentary-cam.no-camera { display: none; }
       .commentary-cam video {
         width: 100%;
         aspect-ratio: 16 / 9;
@@ -2599,6 +2611,7 @@
         overflow-wrap: anywhere;
       }
       .commentary-buttons {
+        flex: none;
         display: grid;
         grid-auto-flow: column;
         grid-auto-columns: minmax(0, 1fr);
@@ -2609,7 +2622,7 @@
         align-content: center;
         justify-items: center;
         gap: 2px;
-        min-height: 5rem;
+        min-height: 4.5rem;
         padding: 0.4rem 0.25rem;
         border: 2px solid #334155;
         border-radius: 12px;
@@ -2630,6 +2643,61 @@
       .commentary-onair.selected small { color: #fee2e2; }
       .commentary-cough.pressed,
       .commentary-cough.active { background: #78350f; border-color: #f59e0b; }
+      /* The target rows sit right below the On Air buttons. The list height is
+         set by the client from the rows' natural height (capped), so paging
+         keeps working. */
+      body.commentary-mode #targets-list {
+        flex: 0 0 auto;
+        margin-top: 0.4rem;
+        justify-content: flex-start;
+      }
+      /* Session bar: hidden until the pointer reaches the top edge. */
+      body.commentary-mode .session-bar {
+        position: fixed;
+        top: 0;
+        left: 0;
+        right: 0;
+        z-index: 60;
+        background: #0f1a33;
+        border-radius: 0;
+        box-shadow: 0 6px 18px rgba(0, 0, 0, 0.45);
+        transform: translateY(calc(-100% - 8px));
+        transition: transform 0.18s ease;
+      }
+      body.commentary-mode.commentary-topbar-open .session-bar {
+        transform: none;
+      }
+      .commentary-topbar-zone {
+        position: fixed;
+        top: 0;
+        left: 0;
+        right: 0;
+        height: 10px;
+        z-index: 59;
+      }
+      body:not(.commentary-mode) .commentary-topbar-zone { display: none; }
+      @media (pointer: coarse) {
+        .commentary-topbar-zone { height: 24px; }
+      }
+      @media (prefers-reduced-motion: reduce) {
+        body.commentary-mode .session-bar { transition: none; }
+      }
+      body.commentary-mode .reply-bar { display: none; }
+      #targets-list > li.commentary-reply-slot {
+        display: flex;
+        min-height: var(--target-row-height, 4rem);
+        grid-column: -2 / -1;
+        list-style: none;
+      }
+      #targets-list > li.commentary-reply-slot #reply {
+        flex: 1;
+        width: 100%;
+        height: auto;
+        min-height: inherit;
+        margin: 0;
+        border-radius: var(--target-row-radius, 8px);
+      }
+      body.commentary-mode .processing-options:has(#toggle-big-main-button),
       body.commentary-mode details:has(#voice-trigger-controls),
       body.commentary-no-latch .processing-options:has(#toggle-lock-multiple-targets),
       body.commentary-no-latch .processing-options:has(#toggle-tap-to-lock) {
@@ -2752,6 +2820,12 @@
                 <label for="input-select">Microphone</label>
                 <select id="input-select">
                   <option value="">select device</option>
+                </select>
+              </div>
+              <div id="commentary-camera-selector" class="device-selector device-selector--inline" hidden>
+                <label for="commentary-camera-select">Camera</label>
+                <select id="commentary-camera-select">
+                  <option value="">Off</option>
                 </select>
               </div>
               <div id="output-device-selector" class="device-selector" hidden>

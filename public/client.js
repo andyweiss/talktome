@@ -3975,8 +3975,15 @@ document.addEventListener("DOMContentLoaded", () => {
     doc: document,
     feedVideo,
     onIntent: sendCommentaryIntent,
-    onLayoutChange: () => schedulePttButtonSizing(),
+    onLayoutChange: () => { updateTargetLayerControls(); schedulePttButtonSizing(); },
   });
+  if (commentaryView) {
+    window.TalktomeCommentary.createTopbarAutoHide({
+      doc: document,
+      bar: document.querySelector('.session-bar'),
+      isPinnedOpen: () => settingsMenuOpen,
+    });
+  }
   let commentaryCamAudio = null; // { producer, feedId, sourceTrack }
   let commentaryCamAudioPending = false;
 
@@ -3995,10 +4002,80 @@ document.addEventListener("DOMContentLoaded", () => {
     });
   }
 
+  // Commentary mode: the comm cam is chosen in the settings, like the
+  // microphone, and remembered on this device.
+  const COMMENTARY_CAMERA_STORAGE_KEY = 'commentaryCameraId';
+  const commentaryCameraSelect = document.getElementById('commentary-camera-select');
+  const commentaryCameraSelector = document.getElementById('commentary-camera-selector');
+  const savedCommentaryCamera = () => {
+    try { return clientLocalStorage.getItem(COMMENTARY_CAMERA_STORAGE_KEY) || ''; } catch { return ''; }
+  };
+
+  async function refreshCommentaryCameraSelect() {
+    if (!commentaryCameraSelect || !commentaryCameraSelector) return;
+    const show = commentaryActive() && commentaryView.config()?.camFeedId != null;
+    commentaryCameraSelector.hidden = !show;
+    if (!show) return;
+    const cameras = await feedVideo.listCameras().catch(() => []);
+    const saved = savedCommentaryCamera();
+    const options = [['', 'Off'], ['default', 'Default camera'],
+      ...cameras.map((camera, index) => [camera.deviceId, camera.label || `Camera ${index + 1}`])];
+    if (saved && !options.some(([value]) => value === saved)) options.push([saved, 'Saved camera (unavailable)']);
+    commentaryCameraSelect.replaceChildren(...options.map(([value, label]) => {
+      const option = document.createElement('option');
+      option.value = value;
+      option.textContent = label;
+      return option;
+    }));
+    commentaryCameraSelect.value = saved;
+  }
+
+  function syncCommentaryCameraBox(value) {
+    document.getElementById('commentary-cam')?.classList.toggle('no-camera', !value);
+  }
+
+  commentaryCameraSelect?.addEventListener('change', () => {
+    const value = commentaryCameraSelect.value;
+    try { clientLocalStorage.setItem(COMMENTARY_CAMERA_STORAGE_KEY, value); } catch {}
+    feedVideo.setCamera(value);
+    syncCommentaryCameraBox(value);
+  });
+  document.querySelector('.settings-trigger')?.addEventListener('click', () => {
+    refreshCommentaryCameraSelect().catch(() => {});
+  });
+  navigator.mediaDevices?.addEventListener?.('devicechange', () => {
+    refreshCommentaryCameraSelect().catch(() => {});
+  });
+
+  // Commentary mode: REPLY takes the last slot of the target list instead of
+  // its own bar. The list is rebuilt on every render, so this runs after each.
+  function placeCommentaryReply() {
+    const list = document.getElementById('targets-list');
+    const replyBar = document.querySelector('.reply-bar');
+    if (!list || !btnReply || !replyBar) return;
+    let slot = list.querySelector(':scope > li.commentary-reply-slot');
+    if (commentaryActive()) {
+      if (!slot) {
+        slot = document.createElement('li');
+        slot.className = 'commentary-reply-slot';
+      }
+      if (btnReply.parentNode !== slot) slot.append(btnReply);
+      list.append(slot);
+    } else {
+      if (btnReply.parentNode !== replyBar) replyBar.prepend(btnReply);
+      slot?.remove();
+    }
+  }
+
   function applyCommentaryConfig(config) {
     if (!commentaryView) return;
     const active = Boolean(config?.enabled) && session?.kind === 'user';
     commentaryView.apply(active ? config : { enabled: false });
+    feedVideo.setCamera(active && config.camFeedId != null ? savedCommentaryCamera() : '');
+    syncCommentaryCameraBox(active ? savedCommentaryCamera() : '');
+    refreshCommentaryCameraSelect().catch(() => {});
+    placeCommentaryReply();
+    updateTargetLayerControls();
     document.body.classList.toggle('commentary-no-latch', commentaryLatchBlocked());
     if (active) {
       if (voiceTriggerEnabled) setVoiceTriggerEnabled(false, { persist: false });
@@ -8627,7 +8704,43 @@ function getVideoTargetLayers(list, targetEls) {
   return window.TalktomeTargetLayers.packRows(heights, availableHeight, gap, columns);
 }
 
+// Commentary mode: the list gets the natural height of all its rows, capped
+// at about 40% of the app, so the picture keeps the rest. Measured with every
+// layer visible, then fixed, so paging uses a stable budget.
+const COMMENTARY_TARGETS_MAX_SHARE = 0.4;
+function sizeCommentaryTargetList(list, targetEls) {
+  if (typeof document === 'undefined' || !document.body?.classList || !list?.style || !list.dataset) return;
+  if (!document.body.classList.contains('commentary-mode')) {
+    if (list.dataset.commentaryHeight) {
+      list.style.removeProperty('height');
+      delete list.dataset.commentaryHeight;
+    }
+    return;
+  }
+  const app = document.getElementById('intercom-app');
+  const hidden = targetEls.filter(el => el.classList.contains('layer-hidden'));
+  hidden.forEach(el => el.classList.remove('layer-hidden'));
+  let natural = 0;
+  try {
+    list.style.height = 'auto';
+    natural = list.scrollHeight;
+  } finally {
+    hidden.forEach(el => el.classList.add('layer-hidden'));
+  }
+  // When the picture is limited by the width (phone, portrait), give the
+  // targets everything the picture and buttons cannot use.
+  const appHeight = app?.clientHeight || window.innerHeight;
+  const stage = document.getElementById('commentary-stage');
+  const buttons = stage?.querySelector('.commentary-buttons');
+  const stageMinimum = stage ? stage.clientWidth * 9 / 16 + (buttons?.offsetHeight || 0) + 24 : appHeight;
+  const cap = Math.max(80, Math.floor(appHeight * COMMENTARY_TARGETS_MAX_SHARE), Math.floor(appHeight - stageMinimum));
+  const height = Math.min(natural, cap);
+  list.style.height = `${height}px`;
+  list.dataset.commentaryHeight = String(height);
+}
+
 function getTargetLayerAssignments(list, targetEls) {
+  sizeCommentaryTargetList(list, targetEls);
   const videoLayers = getVideoTargetLayers(list, targetEls);
   if (videoLayers) return videoLayers;
   const size = getTargetLayerSize(list, targetEls);
@@ -10644,6 +10757,7 @@ function emitTargetAudioStateSnapshot(reason = 'target-audio-state') {
     primeVisibleRemotePlaybackBuses();
     pruneTargetPlaybackBuses(collectVisibleRemoteTargetKeys());
 
+    placeCommentaryReply();
     schedulePttButtonSizing();
     if (!pttSizingListenerBound) {
       window.addEventListener('resize', schedulePttButtonSizing, { passive: true });

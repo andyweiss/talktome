@@ -208,6 +208,20 @@
       }
     }
 
+    // Commentary position: the camera is chosen in the client settings, like
+    // the microphone, instead of the feed banner's picker.
+    function setCamera(deviceId) {
+      const next = deviceId ? String(deviceId) : '';
+      if (next === selectedCamera) return;
+      selectedCamera = next;
+      updateSourceLabel();
+      if (isStreaming()) startSending(); else stopSending();
+    }
+    async function listCameras() {
+      await refreshCameras();
+      return cameras.map(camera => ({ deviceId: camera.deviceId, label: camera.label }));
+    }
+
     // Commentary position: publish the camera as the given feed (null stops).
     function setPublishFeed(feedId, allowed) {
       const next = feedId == null ? null : Number(feedId);
@@ -491,7 +505,7 @@
     doc.addEventListener('visibilitychange', syncVisibility);
     doc.defaultView?.addEventListener('pagehide', () => { pageSuspended = true; syncVisibility(); });
     doc.defaultView?.addEventListener('pageshow', () => { pageSuspended = false; syncVisibility(); });
-    return { setAllowed, setPublishFeed, pin, unpin, startSending, stopSending, attachTarget, announce, removeProducer, reconcile,
+    return { setAllowed, setPublishFeed, setCamera, listCameras, pin, unpin, startSending, stopSending, attachTarget, announce, removeProducer, reconcile,
       pruneTargets, syncVisibility, resetReceiving, consumerClosed,
       hasExpanded: () => Array.from(feeds.values()).some(s => s.payload && s.expanded && s.row?.isConnected) };
   }

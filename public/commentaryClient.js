@@ -18,7 +18,7 @@
     let config = null;
     let state = null;
     let built = false;
-    let picture, tally, camBox, buttons = {}, pinnedKey = null;
+    let area, picture, tally, camBox, buttons = {}, pinnedKey = null;
     const moved = []; // camera controls borrowed from the feed banner
 
     function el(tag, className, text) {
@@ -39,6 +39,9 @@
       camBox = el('div', 'commentary-cam');
       camBox.id = 'commentary-cam';
       picture.append(tally, camBox);
+      // The area takes all free height; the picture is the largest 16:9 box in it.
+      area = el('div', 'commentary-picture-area');
+      area.append(picture);
       const row = el('div', 'commentary-buttons');
       for (const output of ['a', 'b']) {
         const button = el('button', 'commentary-btn commentary-onair');
@@ -77,13 +80,13 @@
       cough.addEventListener('blur', () => press(false));
       buttons.cough = cough;
       row.append(cough);
-      stage.append(picture, row);
+      stage.append(area, row);
     }
 
     // Moves the feed banner's camera controls into the stage (and back).
     function borrowCameraControls(active) {
       if (active && !moved.length) {
-        for (const id of ['feed-video-source', 'feed-video-preview', 'feed-video-status']) {
+        for (const id of ['feed-video-preview', 'feed-video-status']) {
           const node = doc.getElementById(id);
           if (!node) continue;
           moved.push({ node, parent: node.parentNode, next: node.nextSibling });
@@ -156,5 +159,47 @@
     };
   }
 
-  return { createView, tallyText };
+  // Commentary mode hides the session bar. It slides in while the pointer is
+  // at the top edge or over the bar, and stays while isPinnedOpen() is true
+  // (settings menu). On touch screens a tap on the top edge opens it.
+  function createTopbarAutoHide({ doc = globalThis.document, bar, isPinnedOpen = () => false, closeDelayMs = 700,
+    setTimer = (fn, ms) => setTimeout(fn, ms), clearTimer = id => clearTimeout(id) } = {}) {
+    if (!bar || !doc?.body) return null;
+    const zone = doc.createElement('div');
+    zone.className = 'commentary-topbar-zone';
+    zone.setAttribute('aria-hidden', 'true');
+    doc.body.append(zone);
+    let timer = null;
+    let hovering = false;
+    const isOpen = () => doc.body.classList.contains('commentary-topbar-open');
+    const open = () => {
+      if (timer) { clearTimer(timer); timer = null; }
+      doc.body.classList.add('commentary-topbar-open');
+    };
+    const scheduleClose = (delay = closeDelayMs) => {
+      if (timer) clearTimer(timer);
+      timer = setTimer(() => {
+        timer = null;
+        if (hovering || isPinnedOpen()) { scheduleClose(); return; }
+        doc.body.classList.remove('commentary-topbar-open');
+      }, delay);
+    };
+    zone.addEventListener('pointerenter', open);
+    zone.addEventListener('pointerdown', open);
+    bar.addEventListener('pointerenter', () => { hovering = true; open(); });
+    bar.addEventListener('pointerleave', () => { hovering = false; scheduleClose(); });
+    bar.addEventListener('focusin', (event) => {
+      // Only keyboard focus opens it; focus left over from the login must not.
+      if (event.target?.matches?.(':focus-visible')) open();
+    });
+    bar.addEventListener('focusout', () => { if (!hovering) scheduleClose(); });
+    doc.addEventListener('pointerdown', (event) => {
+      if (!isOpen() || bar.contains?.(event.target) || zone === event.target) return;
+      hovering = false;
+      scheduleClose(0);
+    });
+    return { open, scheduleClose, isOpen, zone };
+  }
+
+  return { createView, createTopbarAutoHide, tallyText };
 });
