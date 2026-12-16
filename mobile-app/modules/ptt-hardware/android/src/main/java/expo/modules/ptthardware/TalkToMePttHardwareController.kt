@@ -94,6 +94,30 @@ class TalkToMePttHardwareController(private val appContext: Context) {
     },
   )
 
+  private val usbHid = TalkToMeUsbHidTransport(
+    context = appContext,
+    handler = handler,
+    listener = object : TalkToMeUsbHidTransport.Listener {
+      override fun onHidButton(deviceId: String, name: String, button: String, pressed: Boolean, raw: String) {
+        emitEvent(button, pressed = pressed, source = "usb", deviceId = deviceId, deviceName = name, raw = raw)
+      }
+
+      override fun onHidStateChanged() {
+        emit()
+      }
+
+      override fun onHidDisconnected(deviceId: String, heldButtons: Set<String>) {
+        for (button in heldButtons) {
+          emitEvent(button, pressed = false, source = "usb", deviceId = deviceId, deviceName = null, raw = "disconnect")
+        }
+      }
+
+      override fun onDiagnostic(message: String) {
+        listener?.onDiagnostic(message)
+      }
+    },
+  )
+
   private val receiver = object : BroadcastReceiver() {
     override fun onReceive(context: Context?, intent: Intent?) {
       val action = intent?.action ?: return
@@ -129,9 +153,10 @@ class TalkToMePttHardwareController(private val appContext: Context) {
     PttHardwareHost.pendingService?.let { serviceContext = it }
     registerReceiver()
     usb.start()
+    usbHid.start()
     reconnectStoredSpp()
     emit()
-    listener?.onDiagnostic("PTT hardware listening for onboard keys, serial buttons, and USB CDC.")
+    listener?.onDiagnostic("PTT hardware listening for onboard keys, serial buttons, USB CDC, and USB HID (CM108).")
   }
 
   @Synchronized
@@ -141,6 +166,7 @@ class TalkToMePttHardwareController(private val appContext: Context) {
     cancelPairingTimeout()
     spp.stop()
     usb.stop()
+    usbHid.stop()
     unregisterReceiver()
     emit()
   }
@@ -183,7 +209,7 @@ class TalkToMePttHardwareController(private val appContext: Context) {
     when {
       id == "onboard" -> spp.dropPairingProbes()
       id.startsWith("usb:") -> {
-        usb.connect(id)
+        if (usbHid.owns(id)) usbHid.connect(id) else usb.connect(id)
         spp.dropPairingProbes()
       }
       else -> {
@@ -198,7 +224,7 @@ class TalkToMePttHardwareController(private val appContext: Context) {
     start()
     when {
       id == "onboard" -> emit()
-      id.startsWith("usb:") -> usb.connect(id)
+      id.startsWith("usb:") -> if (usbHid.owns(id)) usbHid.connect(id) else usb.connect(id)
       else -> spp.connectStored(id, persist = true)
     }
   }
@@ -208,8 +234,12 @@ class TalkToMePttHardwareController(private val appContext: Context) {
       id.isNullOrBlank() -> {
         spp.disconnect(null)
         usb.disconnect(null)
+        usbHid.disconnect(null)
       }
-      id.startsWith("usb:") -> usb.disconnect(id)
+      id.startsWith("usb:") -> {
+        usb.disconnect(id)
+        usbHid.disconnect(id)
+      }
       id == "onboard" -> Unit
       else -> spp.disconnect(id)
     }
@@ -295,6 +325,7 @@ class TalkToMePttHardwareController(private val appContext: Context) {
     val devices = mutableListOf<Map<String, Any?>>()
     devices.addAll(spp.snapshot())
     devices.addAll(usb.snapshot())
+    devices.addAll(usbHid.snapshot())
     val payload = mutableMapOf<String, Any?>(
       "listening" to listening,
       "pairing" to pairing,
