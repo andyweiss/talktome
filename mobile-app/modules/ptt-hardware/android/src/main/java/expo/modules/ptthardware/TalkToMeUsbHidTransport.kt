@@ -62,10 +62,25 @@ class TalkToMeUsbHidTransport(
         return
       }
       val device = intent.device() ?: return
-      if (intent.getBooleanExtra(UsbManager.EXTRA_PERMISSION_GRANTED, false)) {
+      val granted = intent.getBooleanExtra(UsbManager.EXTRA_PERMISSION_GRANTED, false)
+      listener.onDiagnostic("USB HID permission result for ${device.deviceName}: granted=$granted")
+      if (granted) {
         open(device)
       } else {
         listener.onDiagnostic("USB HID permission denied for ${device.deviceName}.")
+      }
+    }
+  }
+
+  private val attachReceiver = object : BroadcastReceiver() {
+    override fun onReceive(context: Context?, intent: Intent?) {
+      if (intent?.action != UsbManager.ACTION_USB_DEVICE_ATTACHED) {
+        return
+      }
+      val device = intent.device() ?: return
+      if (isCm108(device)) {
+        listener.onDiagnostic("USB attached: ${displayName(device)}.")
+        requestOrOpen(device)
       }
     }
   }
@@ -152,6 +167,7 @@ class TalkToMeUsbHidTransport(
   private fun requestOrOpen(device: UsbDevice) {
     val manager = usbManager() ?: return
     if (manager.hasPermission(device)) {
+      listener.onDiagnostic("USB permission already granted for ${displayName(device)}.")
       open(device)
       return
     }
@@ -360,6 +376,12 @@ class TalkToMeUsbHidTransport(
     )
     ContextCompat.registerReceiver(
       context,
+      attachReceiver,
+      IntentFilter(UsbManager.ACTION_USB_DEVICE_ATTACHED),
+      ContextCompat.RECEIVER_EXPORTED,
+    )
+    ContextCompat.registerReceiver(
+      context,
       detachReceiver,
       IntentFilter(UsbManager.ACTION_USB_DEVICE_DETACHED),
       ContextCompat.RECEIVER_EXPORTED,
@@ -373,6 +395,10 @@ class TalkToMeUsbHidTransport(
     }
     try {
       context.unregisterReceiver(permissionReceiver)
+    } catch (_: Exception) {
+    }
+    try {
+      context.unregisterReceiver(attachReceiver)
     } catch (_: Exception) {
     }
     try {
