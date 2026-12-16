@@ -204,7 +204,7 @@ class TalkToMeUsbHidTransport(
     link.status = "connected"
     links[usbId(device)] = link
     listener.onHidStateChanged()
-    listener.onDiagnostic("USB HID connected to ${displayName(device)} (iface ${found.first.id}).")
+    listener.onDiagnostic("USB HID connected to ${displayName(device)} (iface ${found.first.id}, claimed with force).")
     val thread = Thread({ readLoop(link) }, "talktome-usbhid-${device.deviceId}")
     link.thread = thread
     thread.start()
@@ -215,17 +215,30 @@ class TalkToMeUsbHidTransport(
     val endpoint = link.endpoint ?: return
     val buffer = ByteArray(endpoint.maxPacketSize.coerceAtLeast(8))
     var failures = 0
+    var reports = 0
+    var exitReason = "stopped"
+    handler.post {
+      listener.onDiagnostic(
+        "HID read loop start: iface=${link.intf?.id} ep=0x${"%02x".format(endpoint.address)} " +
+          "maxPacket=${endpoint.maxPacketSize} interval=${endpoint.interval}",
+      )
+    }
     while (running.get() && !Thread.currentThread().isInterrupted) {
       val count = try {
         connection.bulkTransfer(endpoint, buffer, buffer.size, 200)
-      } catch (_: Exception) {
+      } catch (error: Exception) {
+        exitReason = "exception ${error.message}"
         break
       }
       if (count < 0) {
         // Timeout on an idle interrupt endpoint is also reported as -1. A removed device
         // is detected by the detach receiver; bail out after a long run of failures.
         failures++
+        if (failures == 1 && reports == 0) {
+          handler.post { listener.onDiagnostic("HID read: waiting for a button press (timeouts are normal).") }
+        }
         if (failures > 50 && !deviceStillAttached(link.device)) {
+          exitReason = "device gone"
           break
         }
         continue
@@ -234,10 +247,18 @@ class TalkToMeUsbHidTransport(
       if (count == 0) {
         continue
       }
+      reports++
       val mask = buffer[0].toInt() and 0x0F
-      handler.post { handleReport(link, mask, buffer0Hex(buffer, count)) }
+      val hex = buffer0Hex(buffer, count)
+      handler.post {
+        listener.onDiagnostic("HID report #$reports: $hex (mask=0x%02x)".format(mask))
+        handleReport(link, mask, hex)
+      }
     }
-    handler.post { close(usbId(link.device), emitRelease = true) }
+    handler.post {
+      listener.onDiagnostic("HID read loop ended: $exitReason (running=${running.get()})")
+      close(usbId(link.device), emitRelease = true)
+    }
   }
 
   private fun handleReport(link: Link, mask: Int, raw: String) {
