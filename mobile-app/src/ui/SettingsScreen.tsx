@@ -828,7 +828,7 @@ function DebugSettingsPage() {
 
       {store.pttHardwareLog.length > 0 ? (
         <SettingsSection title="PTT hardware">
-          {store.pttHardwareLog.slice(-12).map((line, index) => (
+          {store.pttHardwareLog.slice(-12).reverse().map((line, index) => (
             <SettingsFootnote key={`${index}-${line}`}>{line}</SettingsFootnote>
           ))}
         </SettingsSection>
