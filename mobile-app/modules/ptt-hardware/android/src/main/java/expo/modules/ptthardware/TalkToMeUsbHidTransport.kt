@@ -2,7 +2,9 @@ package expo.modules.ptthardware
 
 import android.app.PendingIntent
 import android.content.BroadcastReceiver
+import android.content.ComponentName
 import android.content.Context
+import android.content.pm.PackageManager
 import android.content.Intent
 import android.content.IntentFilter
 import android.hardware.usb.UsbConstants
@@ -25,11 +27,10 @@ import java.util.concurrent.atomic.AtomicBoolean
  * Claims only the HID interface (force = true detaches the kernel HID driver, so Android no
  * longer handles Vol+/Vol-/Mute itself). The audio interfaces stay with the system.
  *
- * HID input report, byte 0 (measured on a CM108 card):
- *   bit0 0x01 Vol+          press = 01, release = 00 (real hold)
- *   bit1 0x02 Vol-          press = 02, release = 00 (real hold)
- *   bit2 0x04 Playback mute pulse only (no release report)
- *   bit3 0x08 Record mute   pulse only (no release report)
+ * Only devices matching a [UsbAccessoryProfiles.Profile] are ever touched, and only when the
+ * user enabled "Use USB accessories automatically" or explicitly paired the accessory.
+ *
+ * HID input report, byte 0 (measured on a CM108 card): see [UsbAccessoryProfiles.CM108_HEADSET].
  */
 class TalkToMeUsbHidTransport(
   private val context: Context,
@@ -45,6 +46,7 @@ class TalkToMeUsbHidTransport(
 
   private class Link(
     val device: UsbDevice,
+    val profile: UsbAccessoryProfiles.Profile,
     var connection: UsbDeviceConnection? = null,
     var intf: UsbInterface? = null,
     var endpoint: UsbEndpoint? = null,
@@ -56,6 +58,9 @@ class TalkToMeUsbHidTransport(
   )
 
   private val links = mutableMapOf<String, Link>()
+  /** Accessory ids the user paired explicitly; connected on attach even when auto mode is off. */
+  private val wanted = mutableSetOf<String>()
+  @Volatile private var auto = false
   private val running = AtomicBoolean(false)
   private var receiverRegistered = false
 
@@ -81,7 +86,7 @@ class TalkToMeUsbHidTransport(
         return
       }
       val device = intent.device() ?: return
-      if (isCm108(device)) {
+      if (shouldHandle(device)) {
         listener.onDiagnostic("USB attached: ${displayName(device)}.")
         requestOrOpen(device)
       }
@@ -128,21 +133,37 @@ class TalkToMeUsbHidTransport(
     unregisterReceivers()
   }
 
+  /** True for ids of the form usb:<vendor>:<product> that match a known profile. */
   fun owns(id: String): Boolean {
-    if (links.containsKey(id)) {
-      return true
+    val parsed = UsbAccessoryProfiles.parseAccessoryId(id) ?: return links.containsKey(id)
+    return UsbAccessoryProfiles.forDevice(parsed.first, parsed.second) != null
+  }
+
+  /** Switches automatic handling of known accessories on or off. */
+  fun setAuto(enabled: Boolean) {
+    auto = enabled
+    setAttachActivityEnabled(enabled)
+    if (enabled) {
+      if (running.get()) {
+        scan()
+      }
+    } else {
+      for (id in links.keys.toList()) {
+        if (!wanted.contains(id)) {
+          close(id, emitRelease = true)
+        }
+      }
     }
-    val manager = usbManager() ?: return false
-    return manager.deviceList.values.any { isCm108(it) && (usbId(it) == id || it.deviceName == id) }
   }
 
   fun connect(id: String) {
     running.set(true)
     registerReceivers()
+    wanted.add(id)
     val manager = usbManager() ?: return
-    val match = manager.deviceList.values.firstOrNull { isCm108(it) && (usbId(it) == id || it.deviceName == id) }
+    val match = manager.deviceList.values.firstOrNull { UsbAccessoryProfiles.accessoryId(it.vendorId, it.productId) == id && profileOf(it) != null }
     if (match == null) {
-      listener.onDiagnostic("USB HID device $id is not attached.")
+      listener.onDiagnostic("USB accessory $id is not attached yet; connecting when it is plugged in.")
       return
     }
     requestOrOpen(match)
@@ -150,20 +171,101 @@ class TalkToMeUsbHidTransport(
 
   fun disconnect(id: String?) {
     if (id.isNullOrBlank()) {
+      wanted.clear()
       for (item in links.keys.toList()) {
         close(item, emitRelease = true)
       }
       return
     }
+    wanted.remove(id)
     close(id, emitRelease = true)
+  }
+
+  /** Tally LED: drives the profile's GPIO. Returns true when a device accepted the report. */
+  fun setLed(on: Boolean): Boolean {
+    var sent = false
+    for (link in links.values.toList()) {
+      val mask = link.profile.ledGpioMask
+      val connection = link.connection
+      val intf = link.intf
+      if (mask == 0 || connection == null || intf == null) {
+        continue
+      }
+      // HID SET_REPORT (output report 0). Payload as Hamlib/Dire Wolf send it after the
+      // report-id byte: [0, iomask, iodata, 0].
+      val payload = byteArrayOf(0, mask.toByte(), (if (on) mask else 0).toByte(), 0)
+      val result = try {
+        connection.controlTransfer(0x21, 0x09, 0x0200, intf.id, payload, payload.size, 500)
+      } catch (_: Exception) {
+        -1
+      }
+      if (result >= 0) {
+        sent = true
+      } else {
+        listener.onDiagnostic("USB accessory LED write failed ($result).")
+      }
+    }
+    return sent
+  }
+
+  /** During pairing every attached known accessory is opened so a button press can bind it. */
+  fun scanForPairing() {
+    running.set(true)
+    registerReceivers()
+    val manager = usbManager() ?: return
+    for (device in manager.deviceList.values) {
+      if (profileOf(device) != null && hidInterface(device) != null) {
+        requestOrOpen(device)
+      }
+    }
+  }
+
+  /** After pairing: close accessories that were only opened for pairing. */
+  fun releaseUnwanted() {
+    if (auto) {
+      return
+    }
+    for (id in links.keys.toList()) {
+      if (!wanted.contains(id)) {
+        close(id, emitRelease = true)
+      }
+    }
   }
 
   private fun scan() {
     val manager = usbManager() ?: return
     for (device in manager.deviceList.values) {
-      if (isCm108(device) && hidInterface(device) != null) {
+      if (shouldHandle(device) && hidInterface(device) != null) {
         requestOrOpen(device)
       }
+    }
+  }
+
+  /** Known profile AND (auto mode OR explicitly paired). */
+  private fun shouldHandle(device: UsbDevice): Boolean {
+    if (profileOf(device) == null) {
+      return false
+    }
+    return auto || wanted.contains(usbId(device))
+  }
+
+  private fun profileOf(device: UsbDevice): UsbAccessoryProfiles.Profile? =
+    UsbAccessoryProfiles.forDevice(device.vendorId, device.productId)
+
+  /**
+   * The invisible attach activity (which makes Android offer "always open with Talk to me",
+   * i.e. a persistent USB permission) is only enabled while auto mode is on, so other users
+   * never see a prompt for their C-Media devices.
+   */
+  private fun setAttachActivityEnabled(enabled: Boolean) {
+    try {
+      context.packageManager.setComponentEnabledSetting(
+        ComponentName(context, UsbAttachActivity::class.java),
+        if (enabled) PackageManager.COMPONENT_ENABLED_STATE_ENABLED else PackageManager.COMPONENT_ENABLED_STATE_DEFAULT,
+        PackageManager.DONT_KILL_APP,
+      )
+    } catch (error: Exception) {
+      listener.onDiagnostic("Could not switch USB attach activity: ${error.message}")
     }
   }
 
@@ -198,6 +300,7 @@ class TalkToMeUsbHidTransport(
       return
     }
     val manager = usbManager() ?: return
+    val profile = profileOf(device) ?: return
     val found = hidInterface(device)
     if (found == null) {
       listener.onDiagnostic("USB ${displayName(device)} has no HID interrupt-IN interface.")
@@ -219,7 +322,7 @@ class TalkToMeUsbHidTransport(
       listener.onDiagnostic("USB could not claim HID interface on ${displayName(device)}.")
       return
     }
-    val link = Link(device = device, connection = connection, intf = found.first, endpoint = found.second)
+    val link = Link(device = device, profile = profile, connection = connection, intf = found.first, endpoint = found.second)
     link.status = "connected"
     links[usbId(device)] = link
     listener.onHidStateChanged()
@@ -249,7 +352,7 @@ class TalkToMeUsbHidTransport(
       exitReason = asyncResult.second
       handler.post {
         listener.onDiagnostic("HID read loop ended: $exitReason (running=${running.get()})")
-        close(usbId(link.device), emitRelease = true)
+        if (links[usbId(link.device)] === link) close(usbId(link.device), emitRelease = true)
       }
       return
     }
@@ -279,7 +382,7 @@ class TalkToMeUsbHidTransport(
         continue
       }
       reports++
-      val mask = buffer[0].toInt() and 0x0F
+      val mask = buffer[0].toInt() and 0xFF
       val hex = buffer0Hex(buffer, count)
       handler.post {
         listener.onDiagnostic("HID report #$reports: $hex (mask=0x%02x)".format(mask))
@@ -288,7 +391,7 @@ class TalkToMeUsbHidTransport(
     }
     handler.post {
       listener.onDiagnostic("HID read loop ended: $exitReason (running=${running.get()})")
-      close(usbId(link.device), emitRelease = true)
+      if (links[usbId(link.device)] === link) close(usbId(link.device), emitRelease = true)
     }
   }
 
@@ -337,7 +440,7 @@ class TalkToMeUsbHidTransport(
         }
         reports++
         val bytes = buffer.array().copyOf(size)
-        val mask = bytes[0].toInt() and 0x0F
+        val mask = bytes[0].toInt() and 0xFF
         val hex = buffer0Hex(bytes, size)
         handler.post {
           listener.onDiagnostic("HID report #$reports: $hex (mask=0x%02x)".format(mask))
@@ -363,30 +466,29 @@ class TalkToMeUsbHidTransport(
     }
     val id = usbId(link.device)
     val name = displayName(link.device)
+    val profile = link.profile
     val previous = link.lastMask
-    link.lastMask = mask and (BIT_VOL_UP or BIT_VOL_DOWN)
-    emitHold(link, id, name, previous, mask, BIT_VOL_UP, BUTTON_VOL_UP, raw)
-    emitHold(link, id, name, previous, mask, BIT_VOL_DOWN, BUTTON_VOL_DOWN, raw)
-    if (mask and BIT_PLAYBACK_MUTE != 0) {
-      pulse(id, name, BUTTON_PLAYBACK_MUTE, raw)
+    val current = mask and profile.holdMask
+    link.lastMask = current
+    for (item in profile.buttons) {
+      if (item.pulse) {
+        if (mask and item.mask != 0) {
+          pulse(id, name, item.button, raw)
+        }
+        continue
+      }
+      val was = previous and item.mask != 0
+      val now = current and item.mask != 0
+      if (was == now) {
+        continue
+      }
+      if (now) {
+        link.held.add(item.button)
+      } else {
+        link.held.remove(item.button)
+      }
+      listener.onHidButton(id, name, item.button, now, raw)
     }
-    if (mask and BIT_RECORD_MUTE != 0) {
-      pulse(id, name, BUTTON_RECORD_MUTE, raw)
-    }
-  }
-
-  private fun emitHold(link: Link, id: String, name: String, previous: Int, mask: Int, bit: Int, button: String, raw: String) {
-    val was = previous and bit != 0
-    val now = mask and bit != 0
-    if (was == now) {
-      return
-    }
-    if (now) {
-      link.held.add(button)
-    } else {
-      link.held.remove(button)
-    }
-    listener.onHidButton(id, name, button, now, raw)
   }
 
   private fun pulse(id: String, name: String, button: String, raw: String) {
@@ -427,8 +529,6 @@ class TalkToMeUsbHidTransport(
     }
     return null
   }
-
-  private fun isCm108(device: UsbDevice): Boolean = device.vendorId == VENDOR_CMEDIA
 
   private fun deviceStillAttached(device: UsbDevice): Boolean {
     val manager = usbManager() ?: return false
@@ -506,17 +606,8 @@ class TalkToMeUsbHidTransport(
 
   companion object {
     const val ACTION_HID_PERMISSION = "expo.modules.ptthardware.USB_HID_PERMISSION"
-    const val VENDOR_CMEDIA = 0x0D8C
-    const val BIT_VOL_UP = 0x01
-    const val BIT_VOL_DOWN = 0x02
-    const val BIT_PLAYBACK_MUTE = 0x04
-    const val BIT_RECORD_MUTE = 0x08
-    const val BUTTON_VOL_UP = "ptt"
-    const val BUTTON_VOL_DOWN = "ptt2"
-    const val BUTTON_PLAYBACK_MUTE = "channelUp"
-    const val BUTTON_RECORD_MUTE = "channelDown"
     const val PULSE_MS = 60L
 
-    fun usbId(device: UsbDevice): String = "usb:${device.vendorId}:${device.productId}:${device.deviceName}"
+    fun usbId(device: UsbDevice): String = UsbAccessoryProfiles.accessoryId(device.vendorId, device.productId)
   }
 }

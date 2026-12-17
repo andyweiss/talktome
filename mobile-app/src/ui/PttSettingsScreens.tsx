@@ -71,6 +71,23 @@ export function PttDevicesPage({
         />
       </SettingsSection>
 
+      {Platform.OS === 'android' ? (
+        <SettingsSection title="USB accessories">
+          <View style={styles.row}>
+            <Text style={styles.rowLabel}>Use USB accessories automatically</Text>
+            <Switch
+              value={store.usbAccessoryAuto}
+              onValueChange={(value) => session.setUsbAccessoryAuto(value)}
+              trackColor={{ true: '#3DD6F5' }}
+            />
+          </View>
+          <SettingsHint
+            full="Known USB headsets (for example CM108 based) connect when plugged in and their audio is used; unplugging returns to your saved audio. Buttons: 1 PTT, 2 PTT 2 (target configurable), 3 channel +, 4 channel −. The LED lights while you are on program (PGM). Android may ask once to always open TalkToMe for the device: choose Always."
+            compact="Known USB headsets connect when plugged in. 1 PTT, 2 PTT 2, 3 channel +, 4 channel −. LED = PGM tally."
+          />
+        </SettingsSection>
+      ) : null}
+
       <SettingsSection title="Button behavior">
         <View style={styles.row}>
           <Text style={styles.rowLabel}>Short press locks</Text>

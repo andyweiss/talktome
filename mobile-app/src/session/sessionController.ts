@@ -237,6 +237,7 @@ export class SessionController {
       bleBindings: blePreferences.devices,
       bleFocusedDeviceId: blePreferences.devices[0]?.id ?? '',
       bleReleaseTimeoutMs: blePreferences.releaseTimeoutMs,
+      usbAccessoryAuto: blePreferences.usbAccessoryAuto,
     });
     this.pendingPassword = last ? await passwordForProfile(last.id) : undefined;
     this.pendingLoginToken = Boolean(last?.loginToken);
@@ -767,6 +768,7 @@ export class SessionController {
       bleFocusedDeviceId: next.bleFocusedDeviceId,
       bleReleaseTimeoutMs: next.bleReleaseTimeoutMs,
       bleShortPressLocks: next.bleShortPressLocks,
+      usbAccessoryAuto: next.usbAccessoryAuto,
       bleTargetKind: next.bleTargetKind,
       bleTargetType: next.bleTargetType,
       bleTargetId: next.bleTargetId,
@@ -849,6 +851,10 @@ export class SessionController {
       void this.talk.collapseToSingleLock();
     }
     this.persistLayout();
+  }
+
+  setUsbAccessoryAuto(enabled: boolean): void {
+    this.background.setUsbAccessoryAuto(enabled);
   }
 
   setTapToLock(tapToLock: boolean, persist = true): void {

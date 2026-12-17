@@ -15,6 +15,8 @@ export type BlePreferences = {
   releaseTimeoutMs: number;
   target: BleTargetSelection;
   devices: BleDeviceBinding[];
+  /** Android: use known USB accessories automatically when plugged in. */
+  usbAccessoryAuto: boolean;
 };
 
 export const DEFAULT_BLE_PREFERENCES: BlePreferences = {
@@ -22,6 +24,7 @@ export const DEFAULT_BLE_PREFERENCES: BlePreferences = {
   releaseTimeoutMs: DEFAULT_BLE_RELEASE_TIMEOUT_MS,
   target: DEFAULT_BLE_TARGET,
   devices: [],
+  usbAccessoryAuto: false,
 };
 
 export async function loadBlePreferences(): Promise<BlePreferences> {
@@ -38,6 +41,7 @@ export async function loadBlePreferences(): Promise<BlePreferences> {
       ),
       target: parseBleTargetSelection(parsed.target),
       devices: parseBleDeviceBindings(parsed.devices),
+      usbAccessoryAuto: parsed.usbAccessoryAuto === true,
     };
   } catch {
     return DEFAULT_BLE_PREFERENCES;

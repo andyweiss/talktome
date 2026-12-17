@@ -176,6 +176,7 @@ class TalkToMePttHardwareController(private val appContext: Context) {
     pairingBoundIds = parseIdList(boundIdsJson)
     pairing = true
     spp.startPairing(pairingBoundIds)
+    usbHid.scanForPairing()
     cancelPairingTimeout()
     val timeout = Runnable {
       if (!pairing) {
@@ -183,6 +184,7 @@ class TalkToMePttHardwareController(private val appContext: Context) {
       }
       pairing = false
       spp.dropPairingProbes()
+      usbHid.releaseUnwanted()
       emit(message = "No PTT button was heard. Hold the button and try again.")
       listener?.onDiagnostic("Hardware pairing timed out.")
     }
@@ -199,6 +201,7 @@ class TalkToMePttHardwareController(private val appContext: Context) {
     pairing = false
     cancelPairingTimeout()
     spp.dropPairingProbes()
+    usbHid.releaseUnwanted()
     emit()
     listener?.onDiagnostic("Hardware pairing cancelled.")
   }
@@ -245,6 +248,15 @@ class TalkToMePttHardwareController(private val appContext: Context) {
     }
     emit()
   }
+
+  /** "Use USB accessories automatically": known accessories connect on plug-in. */
+  fun setUsbAccessoryAuto(enabled: Boolean) {
+    usbHid.setAuto(enabled)
+    emit()
+  }
+
+  /** Tally LED on the connected USB accessory. */
+  fun setAccessoryLed(on: Boolean): Boolean = usbHid.setLed(on)
 
   fun listBondedSerial(): List<Map<String, Any?>> = spp.listBonded()
 

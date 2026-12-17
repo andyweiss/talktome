@@ -112,6 +112,7 @@ export type SessionUiState = {
   bleFocusedDeviceId: string;
   bleReleaseTimeoutMs: number;
   bleShortPressLocks: boolean;
+  usbAccessoryAuto: boolean;
   bleTargetKind: 'reply' | 'target';
   bleTargetType: string;
   bleTargetId: string;
@@ -210,6 +211,7 @@ export const initialState: SessionUiState = {
   bleFocusedDeviceId: '',
   bleReleaseTimeoutMs: DEFAULT_BLE_RELEASE_TIMEOUT_MS,
   bleShortPressLocks: true,
+  usbAccessoryAuto: false,
   bleTargetKind: 'reply',
   bleTargetType: '',
   bleTargetId: '',

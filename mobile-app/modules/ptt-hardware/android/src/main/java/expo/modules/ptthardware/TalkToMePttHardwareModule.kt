@@ -53,6 +53,15 @@ class TalkToMePttHardwareModule : Module() {
       current.currentState()
     }
 
+    AsyncFunction("setUsbAccessoryAuto") { enabled: Boolean ->
+      controller()?.setUsbAccessoryAuto(enabled)
+      true
+    }
+
+    AsyncFunction("setAccessoryLed") { on: Boolean ->
+      controller()?.setAccessoryLed(on) ?: false
+    }
+
     AsyncFunction("startPairing") { timeoutMs: Int, boundIdsJson: String ->
       val current = controller() ?: return@AsyncFunction mapOf(
         "listening" to false,

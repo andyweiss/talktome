@@ -20,7 +20,7 @@ import {
   shouldStartBackgroundKeepalive,
   shouldTeardownAudioWhenNotOwningSession,
 } from '../audio/policy';
-import { subscribeAudioRoutes } from '../audio/routes';
+import { restoreSavedAudioRoute, selectAudioRoute, subscribeAudioRoutes, type AudioRouteSnapshot } from '../audio/routes';
 import { advertisedCapability } from '../background/capability';
 import { foregroundServiceMode, shouldRetryForegroundService } from '../background/fgs';
 import {
@@ -92,6 +92,8 @@ import {
   connectHardwareDevice,
   disconnectHardwareDevice,
   listBondedSerialDevices,
+  setAccessoryLed,
+  setUsbAccessoryAuto,
   startHardwarePairing,
   startPttHardware,
   subscribePttHardware,
@@ -101,7 +103,7 @@ import {
 } from '../hardware/native';
 import { nextTalkableTarget, selectionFromTalkTarget, stepPttSelection, talkableAtKnob } from '../hardware/rotary';
 import { isCrosscallHardwareEvent, isRugGearChannelEvent } from '../hardware/intents';
-import { clampVolume, talkTargetIdentity, type TalkTarget } from '../protocol';
+import { cameraTallyLabel, clampVolume, talkTargetIdentity, type TalkTarget } from '../protocol';
 import { sessionPresence, presenceNotification } from './presence';
 import { publishSessionPresence, subscribeAppTerminating, subscribeDisconnectShortcut, subscribeTalkShortcut } from './presenceNative';
 import { shouldDisconnectForAppStateChange } from './presenceShutdown';
@@ -130,6 +132,9 @@ export class BackgroundCoordinator {
   );
   private hardwareLiveDevices: BleDeviceState[] = [];
   private unsubscribeHardware: (() => void) | null = null;
+  private unsubscribeTallyLed: (() => void) | null = null;
+  private usbAudioRouteActive = false;
+  private usbAccessoryConnected = false;
   private pairingTimer: ReturnType<typeof setTimeout> | null = null;
 
   private readonly watchTalk = new WatchTalkControl({
@@ -227,6 +232,24 @@ export class BackgroundCoordinator {
       }),
     });
     this.persistBlePreferences();
+  }
+
+  /** Settings switch: use known USB accessories (CM108 headsets) automatically. */
+  setUsbAccessoryAuto(enabled: boolean): void {
+    useSessionStore.setState({
+      usbAccessoryAuto: enabled,
+      statusMessage: enabled
+        ? 'USB accessories are used automatically when plugged in.'
+        : 'USB accessories are only used when added under Accessories.',
+    });
+    this.persistBlePreferences();
+    if (Platform.OS === 'android') {
+      void setUsbAccessoryAuto(enabled).then(() => {
+        if (enabled) {
+          void startPttHardware();
+        }
+      });
+    }
   }
 
   setBluetoothButtonShortPressLocks(enabled: boolean): void {
@@ -505,6 +528,13 @@ export class BackgroundCoordinator {
     this.c.mediaCoordinator.publishAudioDevices();
     subscribeAudioRoutes((snapshot) => {
       this.c.mediaCoordinator.publishAudioDevices(snapshot);
+      void this.followUsbAudioRoute(snapshot);
+    });
+    this.unsubscribeTallyLed?.();
+    this.unsubscribeTallyLed = useSessionStore.subscribe((state, previous) => {
+      if (state.cameraTally !== previous.cameraTally) {
+        this.syncTallyLed();
+      }
     });
     subscribeWatchRemote({
       onTalkStart: (command) => {
@@ -694,6 +724,14 @@ export class BackgroundCoordinator {
   }
 
   private publishHardwareState(state: HardwareNativeState): void {
+    const usbConnected = (state.devices ?? []).some(
+      (device) => device.kind === 'usb' && device.status === 'connected',
+    );
+    if (usbConnected && !this.usbAccessoryConnected) {
+      // A USB accessory just (re)connected: show the current tally on its LED.
+      setTimeout(() => this.syncTallyLed(), 300);
+    }
+    this.usbAccessoryConnected = usbConnected;
     this.hardwareLiveDevices = (state.devices ?? []).map((device) => ({
       id: device.id,
       kind:
@@ -721,6 +759,7 @@ export class BackgroundCoordinator {
     if (Platform.OS !== 'android') {
       return;
     }
+    await setUsbAccessoryAuto(useSessionStore.getState().usbAccessoryAuto);
     await startPttHardware();
     const saved = useSessionStore.getState().bleBindings.filter((item) => item.kind === 'spp' || item.kind === 'usb');
     for (const binding of saved) {
@@ -746,6 +785,20 @@ export class BackgroundCoordinator {
       useSessionStore.setState({ bleBindings: upsertBleDeviceBinding(state.bleBindings, {
         id: deviceId, name: event.deviceName || 'This phone', kind, rotaryRetargetsPtt1: true,
       }) });
+      this.persistBlePreferences();
+      this.applyBoundEvent({ ...event, deviceId }, kind);
+      return;
+    }
+    if (!bound && kind === 'usb' && state.usbAccessoryAuto && Platform.OS === 'android') {
+      // "Use USB accessories automatically": a known accessory that pressed a button is
+      // bound with the default layout (PTT 1, PTT 2, channel +/-). Bound synchronously so
+      // a quick key-up cannot overtake the first press.
+      const name = event.deviceName?.trim() || 'USB accessory';
+      useSessionStore.setState({
+        bleBindings: upsertBleDeviceBinding(state.bleBindings, { id: deviceId, name, kind }),
+        bleFocusedDeviceId: deviceId,
+        statusMessage: `Added ${name}.`,
+      });
       this.persistBlePreferences();
       this.applyBoundEvent({ ...event, deviceId }, kind);
       return;
@@ -1331,6 +1384,37 @@ export class BackgroundCoordinator {
     }).reason;
   }
 
+  /**
+   * With "Use USB accessories automatically" on, a USB headset's audio route becomes the
+   * output while it is plugged in and the saved route returns when it is unplugged.
+   */
+  private async followUsbAudioRoute(snapshot: AudioRouteSnapshot): Promise<void> {
+    if (Platform.OS !== 'android' || !useSessionStore.getState().usbAccessoryAuto) {
+      this.usbAudioRouteActive = false;
+      return;
+    }
+    const usb = snapshot.routes.find((route) => route.kind === 'usb');
+    if (usb && !this.usbAudioRouteActive) {
+      this.usbAudioRouteActive = true;
+      if (!usb.selected) {
+        this.c.mediaCoordinator.publishAudioDevices(await selectAudioRoute(usb.id));
+      }
+    } else if (!usb && this.usbAudioRouteActive) {
+      this.usbAudioRouteActive = false;
+      const saved = useSessionStore.getState().operatorAudio.audioRouteId;
+      this.c.mediaCoordinator.publishAudioDevices(await restoreSavedAudioRoute(saved));
+    }
+  }
+
+  /** Tally LED on a connected USB accessory: lit while this operator is on program (PGM). */
+  private syncTallyLed(): void {
+    if (Platform.OS !== 'android') {
+      return;
+    }
+    const on = cameraTallyLabel(useSessionStore.getState().cameraTally) === 'PGM';
+    void setAccessoryLed(on);
+  }
+
   private persistBlePreferences(): void {
     const state = useSessionStore.getState();
     void saveBlePreferences({
@@ -1338,6 +1422,7 @@ export class BackgroundCoordinator {
       releaseTimeoutMs: state.bleReleaseTimeoutMs,
       target: bleSelectionFromState(state),
       devices: state.bleBindings,
+      usbAccessoryAuto: state.usbAccessoryAuto,
     });
   }
 }
