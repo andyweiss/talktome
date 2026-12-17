@@ -11,6 +11,9 @@ import android.hardware.usb.UsbDeviceConnection
 import android.hardware.usb.UsbEndpoint
 import android.hardware.usb.UsbInterface
 import android.hardware.usb.UsbManager
+import android.hardware.usb.UsbRequest
+import java.nio.ByteBuffer
+import java.util.concurrent.TimeoutException
 import android.os.Build
 import android.os.Handler
 import androidx.core.content.ContextCompat
@@ -239,6 +242,18 @@ class TalkToMeUsbHidTransport(
           "maxPacket=${endpoint.maxPacketSize} interval=${endpoint.interval}",
       )
     }
+    // Preferred: keep one interrupt URB queued permanently (no gaps between reads).
+    val asyncResult = readAsync(link, connection, endpoint)
+    if (asyncResult != null) {
+      reports = asyncResult.first
+      exitReason = asyncResult.second
+      handler.post {
+        listener.onDiagnostic("HID read loop ended: $exitReason (running=${running.get()})")
+        close(usbId(link.device), emitRelease = true)
+      }
+      return
+    }
+    handler.post { listener.onDiagnostic("HID: UsbRequest unavailable, using bulkTransfer polling.") }
     while (running.get() && !Thread.currentThread().isInterrupted) {
       val count = try {
         connection.bulkTransfer(endpoint, buffer, buffer.size, 200)
@@ -274,6 +289,71 @@ class TalkToMeUsbHidTransport(
     handler.post {
       listener.onDiagnostic("HID read loop ended: $exitReason (running=${running.get()})")
       close(usbId(link.device), emitRelease = true)
+    }
+  }
+
+  /** Returns (reportCount, exitReason), or null when UsbRequest cannot be set up. */
+  private fun readAsync(
+    link: Link,
+    connection: UsbDeviceConnection,
+    endpoint: UsbEndpoint,
+  ): Pair<Int, String>? {
+    val request = UsbRequest()
+    if (!request.initialize(connection, endpoint)) {
+      return null
+    }
+    val size = endpoint.maxPacketSize.coerceAtLeast(4)
+    val buffer = ByteBuffer.allocate(size)
+    var reports = 0
+    var announcedWaiting = false
+    fun queue(): Boolean {
+      buffer.clear()
+      return if (Build.VERSION.SDK_INT >= 26) request.queue(buffer) else request.queue(buffer, size)
+    }
+    try {
+      if (!queue()) {
+        return null
+      }
+      while (running.get() && !Thread.currentThread().isInterrupted) {
+        val finished = try {
+          if (Build.VERSION.SDK_INT >= 26) connection.requestWait(1_000) else connection.requestWait()
+        } catch (_: TimeoutException) {
+          if (!announcedWaiting && reports == 0) {
+            announcedWaiting = true
+            handler.post { listener.onDiagnostic("HID read (async): waiting for a button press.") }
+          }
+          if (!deviceStillAttached(link.device)) {
+            return reports to "device gone"
+          }
+          continue
+        } catch (error: Exception) {
+          return reports to "requestWait exception ${error.message}"
+        }
+        if (finished == null) {
+          return reports to "requestWait returned null"
+        }
+        if (finished !== request) {
+          continue
+        }
+        reports++
+        val bytes = buffer.array().copyOf(size)
+        val mask = bytes[0].toInt() and 0x0F
+        val hex = buffer0Hex(bytes, size)
+        handler.post {
+          listener.onDiagnostic("HID report #$reports: $hex (mask=0x%02x)".format(mask))
+          handleReport(link, mask, hex)
+        }
+        if (!queue()) {
+          return reports to "re-queue failed"
+        }
+      }
+      return reports to "stopped"
+    } finally {
+      try {
+        request.cancel()
+        request.close()
+      } catch (_: Exception) {
+      }
     }
   }
 
