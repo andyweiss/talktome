@@ -18,6 +18,8 @@ type NativeAudioSession = {
   announceTarget?: (label: string, volume: number) => Promise<boolean>;
   waitForTargetAnnouncement?: (delayMs: number) => Promise<boolean>;
   stopTargetAnnouncement?: () => Promise<void>;
+  syncHeadsetMute?: (enabled: boolean, muted: boolean) => Promise<void>;
+  addListener?: (name: 'onHeadsetMuteChange', listener: (event: { muted: boolean }) => void) => { remove(): void };
 };
 
 let cached: NativeAudioSession | null | undefined;
@@ -37,6 +39,17 @@ function loadNative(): NativeAudioSession | null {
 
 export function audioSessionAvailable(): boolean {
   return loadNative() != null;
+}
+
+export async function syncHeadsetMute(enabled: boolean, muted: boolean): Promise<void> {
+  await loadNative()?.syncHeadsetMute?.(enabled, muted);
+}
+
+export function subscribeHeadsetMute(handler: (muted: boolean) => void): void {
+  const native = loadNative();
+  if (native?.syncHeadsetMute) {
+    native.addListener?.('onHeadsetMuteChange', ({ muted }) => handler(muted));
+  }
 }
 
 export async function activateForIntercom(): Promise<boolean> {

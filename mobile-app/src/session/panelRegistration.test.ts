@@ -4,21 +4,31 @@ import { HTTP_REQUEST_TIMEOUT_MS } from '../auth/http';
 import type { MediaEngine } from '../media/engine';
 import type { OperatorIdentity, Production } from '../protocol';
 import { PANEL_AUDIO_DEFAULTS } from '../protocol/remotePanel';
+import { hydrateTlsPins, rememberTlsPin } from '../servers/tlsTrust';
 import { SignalingConnectCancelledError } from '../signaling/client';
 import { SessionController } from './sessionController';
 import { initialState, useSessionStore } from './state';
+import { loginSessionForProfile, saveLoginSessionForProfile, savePasswordForProfile } from './remembered';
 
-const mocks = vi.hoisted(() => ({ registration: {} as Record<string, unknown>, entered: vi.fn(), connect: vi.fn<() => Promise<string>>(), order: [] as string[], probe: vi.fn(), setPins: vi.fn() }));
+const mocks = vi.hoisted(() => ({ registration: {} as Record<string, unknown>, entered: vi.fn(), connect: vi.fn<() => Promise<string>>(), order: [] as string[], probe: vi.fn(), isSystemTrusted: vi.fn(), setPins: vi.fn(), secrets: new Map<string, string>() }));
 vi.mock('react-native', () => ({ AppState: { currentState: 'active' }, Platform: { OS: 'android' } }));
 vi.mock('expo-modules-core', () => ({ requireNativeModule: (name: string) => {
-  if (name === 'TalkToMeCertTrust') return { probe: mocks.probe, setPins: mocks.setPins };
+  if (name === 'TalkToMeCertTrust') return { probe: mocks.probe, isSystemTrusted: mocks.isSystemTrusted, setPins: mocks.setPins };
   throw new Error('No device');
 } }));
-vi.mock('expo-secure-store', () => ({ getItemAsync: vi.fn(async () => null), setItemAsync: vi.fn(async () => {}), deleteItemAsync: vi.fn(async () => {}) }));
+vi.mock('expo-secure-store', () => ({
+  getItemAsync: async (key: string) => mocks.secrets.get(key) ?? null,
+  setItemAsync: async (key: string, value: string) => { mocks.secrets.set(key, value); },
+  deleteItemAsync: async (key: string) => { mocks.secrets.delete(key); },
+}));
 vi.mock('@react-native-async-storage/async-storage', () => ({ default: { getItem: vi.fn(async () => null), setItem: vi.fn(async () => {}) } }));
 vi.mock('../audio/session', () => ({ audioSessionAvailable: () => false, playConnectionCue: vi.fn() }));
 vi.mock('../ble/native', () => ({ startBleNative: vi.fn() }));
-vi.mock('./backgroundCoordinator', () => ({ BackgroundCoordinator: class { syncPresence() {} } }));
+vi.mock('./backgroundCoordinator', () => ({ BackgroundCoordinator: class {
+  syncPresence() {}
+  resetBleAccessorySession() {}
+  async teardownAudioSession() {}
+} }));
 vi.mock('./mediaCoordinator', () => ({ MediaCoordinator: class {
   constructor(private c: SessionController) {}
   async enterOperator(production: Production | null) {
@@ -43,10 +53,12 @@ vi.mock('../signaling/client', async importOriginal => ({ ...await importOrigina
 } }));
 
 const controllers: SessionController[] = [];
-beforeEach(() => {
+beforeEach(async () => {
+  mocks.secrets.clear();
+  await hydrateTlsPins();
   mocks.entered.mockClear(); mocks.order = [];
   mocks.connect.mockReset().mockResolvedValue('new-socket');
-  mocks.probe.mockReset(); mocks.setPins.mockClear();
+  mocks.probe.mockReset(); mocks.isSystemTrusted.mockReset().mockResolvedValue(false); mocks.setPins.mockClear();
   useSessionStore.setState({ ...initialState, serverAddress: 'https://example.test', activeProfileId: 'profile', productionId: 7, productionName: 'Studio', productions: [{ id: 7, name: 'Studio' }, { id: 8, name: 'Field' }] });
   mocks.registration = { ok: true, productionId: 8, productions: [{ id: 7, name: 'Studio' }, { id: 8, name: 'Field' }], panelSettings: { revision: 2, storage: { 'activeProduction:1': '8' } }, userAudioSettings: PANEL_AUDIO_DEFAULTS };
 });
@@ -64,6 +76,51 @@ function fixture({ serverDefaults = false } = {}) {
 }
 
 describe('panel registration in the native session', () => {
+  it('removes only the saved exception for a system-trusted host before using an existing profile', async () => {
+    const { c } = fixture();
+    const profile = {
+      id: 'renewed', serverAddress: 'https://renewed.test:8443', username: 'Guest', rememberPassword: false,
+      guest: { guestId: 'g-1', guestProfileUserId: 1, name: 'Guest' },
+    };
+    const otherPin = { hostname: 'other.test', sha256: '22'.repeat(32) };
+    await rememberTlsPin(otherPin);
+    await rememberTlsPin({ hostname: 'renewed.test', sha256: '11'.repeat(32) });
+    useSessionStore.setState({ profiles: [profile] });
+    mocks.isSystemTrusted.mockResolvedValue(true);
+    const fetchImpl = vi.fn<typeof fetch>(async url => {
+      if (String(url).endsWith('/api/v1/health')) return new Response(JSON.stringify({ ok: true }));
+      return new Response(null, { status: 401 });
+    });
+    vi.stubGlobal('fetch', fetchImpl);
+    try {
+      await c.connectProfile(profile.id);
+      expect(mocks.isSystemTrusted).toHaveBeenCalledWith(profile.serverAddress);
+      expect(fetchImpl).toHaveBeenCalledTimes(2);
+      expect(mocks.setPins).toHaveBeenLastCalledWith([otherPin]);
+      expect(mocks.setPins.mock.invocationCallOrder.at(-1)).toBeLessThan(fetchImpl.mock.invocationCallOrder[0]!);
+      expect(await hydrateTlsPins()).toEqual([otherPin]);
+      expect(useSessionStore.getState().pendingCertificate).toBeNull();
+    } finally { vi.unstubAllGlobals(); }
+  });
+
+  it('keeps the previous exception when a changed certificate fails system trust', async () => {
+    const { c } = fixture();
+    const login = { serverAddress: 'https://local.test', displayName: 'Guest' };
+    const pin = { hostname: 'local.test', sha256: '11'.repeat(32) };
+    await rememberTlsPin(pin);
+    mocks.setPins.mockClear();
+    mocks.probe.mockResolvedValue({ hostname: pin.hostname, sha256: '22'.repeat(32) });
+    const fetchImpl = vi.fn<typeof fetch>().mockRejectedValue(new Error('TLS certificate is not trusted'));
+    vi.stubGlobal('fetch', fetchImpl);
+    try {
+      await expect(c.loginGuest(login)).rejects.toBeInstanceOf(TlsUntrustedError);
+      expect(useSessionStore.getState().pendingCertificate?.sha256).toBe('22'.repeat(32));
+      expect(mocks.setPins).not.toHaveBeenCalled();
+      expect(fetchImpl).toHaveBeenCalledTimes(1);
+      expect(await hydrateTlsPins()).toEqual([pin]);
+    } finally { vi.unstubAllGlobals(); }
+  });
+
   it('offers the fingerprint after a TLS failure and pins it only after consent', async () => {
     const { c } = fixture();
     const login = { serverAddress: 'https://192.168.1.5:8443', username: 'Me', password: 'test', rememberPassword: false };
@@ -81,6 +138,61 @@ describe('panel registration in the native session', () => {
       await c.acceptCertificateAndRetry();
       expect(mocks.setPins).toHaveBeenCalledWith(expect.arrayContaining([probe]));
       expect(retry).toHaveBeenCalledWith(login);
+    } finally { vi.unstubAllGlobals(); }
+  });
+
+  it('offers the fingerprint for a login link even if login options refresh during the TLS check', async () => {
+    const { c } = fixture();
+    const login = { serverAddress: 'https://203.0.113.12:8443', token: 'test-login-link' };
+    const probe = { hostname: '203.0.113.12', sha256: '12'.repeat(32) };
+    mocks.probe.mockResolvedValue(probe);
+    let rejectHealth!: (error: Error) => void;
+    const health = new Promise<Response>((_, reject) => { rejectHealth = reject; });
+    const fetchImpl = vi.fn<typeof fetch>(async url => {
+      if (String(url).endsWith('/api/v1/health')) return health;
+      return Response.json({ guestLogin: { enabled: false, label: 'Guest' }, sso: { enabled: false } });
+    });
+    vi.stubGlobal('fetch', fetchImpl);
+    try {
+      const signingIn = c.loginWithToken(login);
+      await c.refreshLoginOptions(login.serverAddress);
+      rejectHealth(new Error('fetch failed: UnexpectedException: A TLS error caused the secure connection to fail. (at ExpoModulesCore/Promise.swift:56)'));
+
+      await expect(signingIn).rejects.toBeInstanceOf(TlsUntrustedError);
+      expect(useSessionStore.getState().pendingCertificate).toEqual({ ...probe, serverAddress: login.serverAddress });
+      expect(mocks.setPins).not.toHaveBeenCalled();
+      expect(fetchImpl.mock.calls.map(([url]) => url)).toEqual([
+        `${login.serverAddress}/api/v1/health`,
+        `${login.serverAddress}/login/options`,
+      ]);
+      expect(fetchImpl.mock.calls[1]?.[1]?.credentials).toBe('omit');
+    } finally { vi.unstubAllGlobals(); }
+  });
+
+  it.each([
+    'fetch failed: UnexpectedException: A TLS error caused the secure connection to fail. (at ExpoModulesCore/Promise.swift:56)',
+    'Network request failed',
+    'fetch failed: UnexpectedException: java.security.cert.CertificateExpiredException',
+  ])('shows a renewal message on the profile screen for %s', async (message) => {
+    const { c } = fixture();
+    const profile = {
+      id: 'expired', serverAddress: 'https://expired.test', username: 'Guest', rememberPassword: false,
+      guest: { guestId: 'g-1', guestProfileUserId: 1, name: 'Guest' },
+    };
+    useSessionStore.setState({ profiles: [profile] });
+    mocks.probe.mockResolvedValue({ hostname: 'expired.test', sha256: 'ab'.repeat(32), expired: 'true' });
+    const fetchImpl = vi.fn<typeof fetch>().mockRejectedValue(new Error(message));
+    vi.stubGlobal('fetch', fetchImpl);
+    try {
+      await c.connectProfile(profile.id);
+      expect(useSessionStore.getState()).toMatchObject({
+        addingProfile: false,
+        status: 'idle',
+        error: 'The server’s HTTPS certificate has expired. Ask the server administrator to renew it.',
+        pendingCertificate: null,
+      });
+      expect(fetchImpl).toHaveBeenCalledTimes(1);
+      expect(mocks.setPins).not.toHaveBeenCalled();
     } finally { vi.unstubAllGlobals(); }
   });
 
@@ -215,10 +327,81 @@ describe('panel registration in the native session', () => {
     expect(c.rememberedPassword()).toBe('');
     mocks.registration = { ok: true };
     await c.takeOver();
-    expect(tokenLogin.mock.calls).toEqual([[token], [token]]);
+    expect(tokenLogin.mock.calls).toEqual([[token]]);
     expect(passwordLogin).not.toHaveBeenCalled();
     expect(vi.mocked(c.persistCurrentProfile)).toHaveBeenCalledWith(token);
     expect(useSessionStore.getState().operatorReady).toBe(true);
+  });
+
+  it('reopens the saved QR profile after a browser takes over, without revoking its HTTP session', async () => {
+    const { c } = fixture();
+    const profile = { id: 'profile', serverAddress: 'https://example.test', username: identity.name,
+      loginToken: true, rememberPassword: true, productionId: 7 };
+    const token = 'old-qr-token';
+    const cookie = 'still-valid-session';
+    await savePasswordForProfile(profile.id, token);
+    useSessionStore.setState({ identity, profiles: [profile], operatorReady: true });
+    const logout = vi.fn();
+    c.api = { logout } as unknown as NonNullable<typeof c.api>;
+    const internals = c as unknown as {
+      handleSessionTakenOver(): Promise<void>;
+      pendingLoginToken: boolean;
+      cookies: Record<string, string>;
+    };
+    internals.pendingLoginToken = true;
+    internals.cookies = { talktome_session: cookie };
+    await internals.handleSessionTakenOver();
+    expect(logout).not.toHaveBeenCalled();
+    expect(useSessionStore.getState()).toMatchObject({ identity: null, operatorReady: false });
+    expect(await loginSessionForProfile(profile.id)).toEqual({ cookie, userId: identity.id });
+
+    // A new controller models returning after iOS has discarded the old process.
+    const { c: reopened } = fixture();
+    useSessionStore.setState({ profiles: [profile] });
+    const fetchImpl = vi.fn<typeof fetch>(async (url, init) => {
+      if (String(url).endsWith('/api/v1/health')) return new Response(JSON.stringify({ ok: true }));
+      if (String(url).endsWith('/login/session')) {
+        expect(new Headers(init?.headers).get('Cookie')).toBe(`talktome_session=${cookie}`);
+        return new Response(JSON.stringify(identity));
+      }
+      throw new Error(`Unexpected HTTP request to ${url}`);
+    });
+    vi.stubGlobal('fetch', fetchImpl);
+    try {
+      mocks.registration = { conflict: true, existing: { name: identity.name } };
+      await reopened.connectProfile(profile.id);
+      expect(useSessionStore.getState().conflictName).toBe(identity.name);
+      mocks.registration = { ok: true };
+      await reopened.takeOver();
+      expect(useSessionStore.getState()).toMatchObject({ identity, operatorReady: true });
+      expect(fetchImpl).toHaveBeenCalledTimes(2);
+    } finally { vi.unstubAllGlobals(); }
+  });
+
+  it('falls back to the saved link if the remembered session has expired', async () => {
+    const { c } = fixture();
+    const profile = { id: 'profile', serverAddress: 'https://example.test', username: identity.name,
+      loginToken: true, rememberPassword: true };
+    useSessionStore.setState({ profiles: [profile] });
+    await savePasswordForProfile(profile.id, 'valid-qr-token');
+    await saveLoginSessionForProfile(profile.id, { cookie: 'expired', userId: 1 });
+    const fetchImpl = vi.fn<typeof fetch>(async (url, init) => {
+      if (String(url).endsWith('/api/v1/health')) return new Response(JSON.stringify({ ok: true }));
+      if (String(url).endsWith('/login/session')) return new Response(null, { status: 204 });
+      if (String(url).endsWith('/login/token')) {
+        expect(new Headers(init?.headers).has('Cookie')).toBe(false);
+        expect(JSON.parse(String(init?.body))).toEqual({ token: 'valid-qr-token' });
+        return new Response(JSON.stringify(identity), { headers: { 'Set-Cookie': 'talktome_session=fresh' } });
+      }
+      throw new Error(`Unexpected HTTP request to ${url}`);
+    });
+    vi.stubGlobal('fetch', fetchImpl);
+    try {
+      await c.connectProfile(profile.id);
+      expect(fetchImpl).toHaveBeenCalledTimes(3);
+      expect(useSessionStore.getState()).toMatchObject({ identity, operatorReady: true });
+      expect(await loginSessionForProfile(profile.id)).toEqual({ cookie: 'fresh', userId: 1 });
+    } finally { vi.unstubAllGlobals(); }
   });
 
   it('inherits the big main button default until the user explicitly changes it', async () => {
@@ -230,6 +413,25 @@ describe('panel registration in the native session', () => {
     c.setBigMainButton(false);
     await internal.refreshServerClientDefaults();
     expect(useSessionStore.getState().bigMainButton).toBe(false);
+  });
+
+  it('refreshes the server palette and talk border setting when the app reconnects', async () => {
+    const { c, internal } = fixture({ serverDefaults: true });
+    const updated = { colors: { '#3e4b60': '#aabbcc' }, keepBackgroundWhileTalking: true };
+    const defaultClientSettings = vi.fn()
+      .mockResolvedValueOnce({})
+      .mockResolvedValueOnce({ targetAppearance: updated })
+      .mockResolvedValueOnce({ targetAppearance: { colors: {}, keepBackgroundWhileTalking: false } });
+    c.api = { defaultClientSettings } as unknown as NonNullable<typeof c.api>;
+
+    await internal.finishIdentity(identity, false);
+    expect(useSessionStore.getState().targetAppearance).toEqual(initialState.targetAppearance);
+
+    await internal.handleReconnect();
+    expect(useSessionStore.getState().targetAppearance).toEqual(updated);
+
+    await internal.handleReconnect();
+    expect(useSessionStore.getState().targetAppearance).toEqual(initialState.targetAppearance);
   });
 
   it('honors the production selected remotely while the phone was offline', async () => {

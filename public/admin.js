@@ -145,6 +145,7 @@ const adminActionDialogLabel = document.getElementById('admin-action-dialog-labe
 const adminActionDialogInput = document.getElementById('admin-action-dialog-input');
 const adminActionDialogPasswordToggle = document.getElementById('admin-action-dialog-password-toggle');
 const adminActionDialogError = document.getElementById('admin-action-dialog-error');
+const adminActionDialogClose = document.getElementById('admin-action-dialog-close');
 const adminActionDialogCancel = document.getElementById('admin-action-dialog-cancel');
 const adminActionDialogAlternative = document.getElementById('admin-action-dialog-alternative');
 const adminActionDialogConfirm = document.getElementById('admin-action-dialog-confirm');
@@ -187,6 +188,7 @@ function openAdminActionDialog({
   confirmLabel = 'Confirm',
   cancelLabel = 'Cancel',
   alternativeLabel = '',
+  closeInHeader = false,
   danger = false,
   required = false,
   minLength = 0,
@@ -225,7 +227,8 @@ function openAdminActionDialog({
     adminActionDialogPasswordToggle.setAttribute('aria-label', 'Show password');
     adminActionDialogPasswordToggle.title = 'Show password';
     adminActionDialogCancel.textContent = cancelLabel;
-    adminActionDialogCancel.classList.toggle('is-hidden', !canCancel);
+    adminActionDialogCancel.classList.toggle('is-hidden', !canCancel || closeInHeader);
+    adminActionDialogClose.classList.toggle('is-hidden', !canCancel || !closeInHeader);
     adminActionDialogAlternative.textContent = alternativeLabel;
     adminActionDialogAlternative.classList.toggle('is-hidden', !alternativeLabel);
     adminActionDialogConfirm.textContent = confirmLabel;
@@ -297,6 +300,7 @@ adminActionDialogForm?.addEventListener('submit', (event) => {
 });
 
 adminActionDialogAlternative?.addEventListener('click', () => closeAdminActionDialog('alternative'));
+adminActionDialogClose?.addEventListener('click', () => closeAdminActionDialog(null));
 adminActionDialogCancel?.addEventListener('click', () => closeAdminActionDialog(null));
 adminActionDialog?.addEventListener('pointerdown', (event) => {
   if (event.target === adminActionDialog && activeAdminActionDialog?.canCancel) {
@@ -385,6 +389,8 @@ const collapsibleAdminSections = {
 };
 
 const ADMIN_SECTION_COLLAPSED_STORAGE_PREFIX = 'talktome:admin-section-collapsed:';
+const ADMIN_SELECTED_USER_STORAGE_PREFIX = 'talktome:admin-selected-user:';
+const ADMIN_TARGET_PRODUCTION_STORAGE_PREFIX = 'talktome:admin-target-production:';
 const ADMIN_RELEASE_CHECK_INTERVAL = 30 * 60 * 1000;
 
 let currentAdminImageLightboxState = null;
@@ -392,6 +398,7 @@ let currentBridgeRegistry = [];
 let currentAdminCatalog = { users: [], conferences: [], feeds: [] };
 const targetAssignmentsByUser = new Map();
 const targetEditorRefreshTimers = new Map();
+const userTargetProductionSelections = new Map();
 const conferenceMembershipEditorRefreshes = new Map();
 let statusLoadPromise = null;
 let statusEventSource = null;
@@ -903,47 +910,51 @@ function buildBridgeChannelOptions(device) {
   return options;
 }
 
-function renderBridgeInstanceOptions(selectedBridgeId) {
-  const options = ['<option value="">Select bridge</option>'];
+function buildBridgeInstanceOptions(selectedBridgeId) {
+  const options = [{ value: '', label: 'Select bridge' }];
   const knownSelected = currentBridgeRegistry.some((bridge) => bridge.id === selectedBridgeId);
   if (selectedBridgeId && !knownSelected) {
-    options.push(`<option value="${escapeHtml(selectedBridgeId)}" selected>${escapeHtml(selectedBridgeId)} (saved, offline)</option>`);
+    options.push({ value: selectedBridgeId, label: `${selectedBridgeId} (saved, offline)` });
   }
   currentBridgeRegistry.forEach((bridge) => {
     const staleSuffix = bridge.stale ? ' (stale)' : '';
-    const selected = bridge.id === selectedBridgeId ? ' selected' : '';
-    options.push(`<option value="${escapeHtml(bridge.id)}"${selected}>${escapeHtml(bridge.name || bridge.id)}${staleSuffix}</option>`);
+    options.push({ value: bridge.id, label: `${bridge.name || bridge.id}${staleSuffix}` });
   });
-  return options.join('');
+  return options;
 }
 
-function setBridgeSelectOptions(select, options, selectedValue, fallbackLabel) {
-  select.innerHTML = '';
-  const emptyOption = document.createElement('option');
-  emptyOption.value = '';
-  emptyOption.textContent = fallbackLabel;
-  select.appendChild(emptyOption);
+function renderBridgeInstanceOptions(selectedBridgeId) {
+  return buildBridgeInstanceOptions(selectedBridgeId).map(({ value, label }) => {
+    const selected = value && value === selectedBridgeId ? ' selected' : '';
+    return `<option value="${escapeHtml(value)}"${selected}>${escapeHtml(label)}</option>`;
+  }).join('');
+}
 
-  options.forEach((entry) => {
-    const option = document.createElement('option');
-    option.value = entry.value;
-    option.textContent = entry.label;
-    select.appendChild(option);
-  });
-
-  if (selectedValue && !options.some((entry) => entry.value === selectedValue)) {
-    const option = document.createElement('option');
-    option.value = selectedValue;
-    option.textContent = `${selectedValue} (saved, unavailable)`;
-    select.appendChild(option);
+function setBridgeSelectOptions(select, options, selectedValue, { placeholder, disabled } = {}) {
+  if (placeholder !== undefined) options = [{ value: '', label: placeholder }, ...options];
+  if (selectedValue && !options.some(({ value }) => value === selectedValue)) {
+    options = [...options, { value: selectedValue, label: `${selectedValue} (saved, unavailable)` }];
   }
 
-  select.value = selectedValue || '';
+  // Replacing identical options interrupts an open native dropdown.
+  const unchanged = select.options.length === options.length && options.every(({ value, label }, index) => {
+    const option = select.options[index];
+    return option.value === value && option.textContent === label;
+  });
+  if (!unchanged) {
+    select.replaceChildren(...options.map(({ value, label }) => {
+      const option = document.createElement('option');
+      option.value = value;
+      option.textContent = label;
+      return option;
+    }));
+  }
+  if (select.value !== selectedValue) select.value = selectedValue;
+  if (disabled !== undefined && select.disabled !== disabled) select.disabled = disabled;
 }
 
-function setBridgeAudioDeviceOptions(select, options, selectedValue, fallbackLabel) {
-  setBridgeSelectOptions(select, [{ value: 'bridge:none', label: 'None' }, ...options], selectedValue || 'bridge:none', fallbackLabel);
-  select.querySelector('option[value=""]')?.remove();
+function setBridgeAudioDeviceOptions(select, options, selectedValue, disabled) {
+  setBridgeSelectOptions(select, [{ value: 'bridge:none', label: 'None' }, ...options], selectedValue || 'bridge:none', { disabled });
 }
 
 function updateBridgeEndpointDeviceOptions(formKey) {
@@ -967,18 +978,14 @@ function updateBridgeEndpointDeviceOptions(formKey) {
     inputDeviceSelect,
     inputDevices,
     inputSavedValue && (!inputDeviceSelect.value || inputDeviceSelect.value === inputSavedValue) ? inputSavedValue : inputDeviceSelect.value,
-    bridge ? 'Select input device' : 'Select bridge first'
+    !bridge
   );
-  inputDeviceSelect.disabled = !bridge;
   updateBridgeEndpointPairOptions(formKey, 'input');
   if (videoSelect) {
     const selected = videoSelect.value || videoSelect.dataset.savedValue || '';
     setBridgeSelectOptions(videoSelect, (bridge?.inventory?.videoSources || [])
-      .map(source => ({ value: source.id, label: source.name })), selected, 'Off');
-    videoSelect.disabled = !bridge;
-    videoSelect.onchange = () => { videoSelect.dataset.savedValue = videoSelect.value; };
+      .map(source => ({ value: source.id, label: source.name })), selected, { placeholder: 'Off', disabled: !bridge });
   }
-
 
   if (outputDeviceSelect) {
     const outputDevices = (bridge?.inventory?.devices || [])
@@ -991,38 +998,35 @@ function updateBridgeEndpointDeviceOptions(formKey) {
       outputDeviceSelect,
       outputDevices,
       outputSavedValue && (!outputDeviceSelect.value || outputDeviceSelect.value === outputSavedValue) ? outputSavedValue : outputDeviceSelect.value,
-      bridge ? 'Select output device' : 'Select bridge first'
+      !bridge
     );
-    outputDeviceSelect.disabled = !bridge;
     updateBridgeEndpointPairOptions(formKey, 'output');
   }
 }
 
-function updateBridgeEndpointPairOptions(formKey, direction) {
+function updateBridgeEndpointPairOptions(formKey, direction, selectedPair) {
   const bridgeSelect = document.getElementById(`bridge-device-${formKey}`);
   const deviceSelect = document.getElementById(`bridge-${direction}-device-${formKey}`);
   const pairSelect = document.getElementById(`bridge-${direction}-pair-${formKey}`);
   if (!bridgeSelect || !deviceSelect || !pairSelect) return;
   if (deviceSelect.value === 'bridge:none') {
-    pairSelect.innerHTML = '<option value="1:2">—</option>';
-    pairSelect.value = '1:2'; pairSelect.disabled = true;
+    setBridgeSelectOptions(pairSelect, [{ value: '1:2', label: '—' }], '1:2', { disabled: true });
     return;
   }
 
   const bridge = getBridgeById(bridgeSelect.value);
-  const device = deviceSelect.value === 'bridge:none' ? { max_channels: 2 } : getBridgeDeviceById(bridge, deviceSelect.value, direction);
+  const device = getBridgeDeviceById(bridge, deviceSelect.value, direction);
   const savedLeft = pairSelect.dataset.savedLeft || '';
   const savedRight = pairSelect.dataset.savedRight || '';
   const savedPair = savedLeft && savedRight ? `${savedLeft}:${savedRight}` : '';
   const pairs = buildBridgeChannelOptions(device);
-  const preferredValue = pairSelect.value || savedPair;
+  const preferredValue = selectedPair ?? (pairSelect.value || savedPair);
   setBridgeSelectOptions(
     pairSelect,
     pairs,
     preferredValue,
-    device ? 'Select channel' : 'Select device first'
+    { placeholder: device ? 'Select channel' : 'Select device first', disabled: !device }
   );
-  pairSelect.disabled = !device;
 }
 
 function syncBridgeEndpointFormsWithRegistry() {
@@ -1032,8 +1036,7 @@ function syncBridgeEndpointFormsWithRegistry() {
     if (!formKey || !bridgeSelect) return;
 
     const selectedBridgeId = bridgeSelect.value || '';
-    bridgeSelect.innerHTML = renderBridgeInstanceOptions(selectedBridgeId);
-    bridgeSelect.value = selectedBridgeId;
+    setBridgeSelectOptions(bridgeSelect, buildBridgeInstanceOptions(selectedBridgeId), selectedBridgeId);
     updateBridgeEndpointDeviceOptions(formKey);
   });
 }
@@ -1226,6 +1229,8 @@ function initializeBridgeEndpointForms() {
     });
     const triggerModeSelect = document.getElementById(`bridge-trigger-mode-${formKey}`);
     triggerModeSelect?.addEventListener('change', () => syncBridgeTriggerControls(formKey));
+    const videoSelect = document.getElementById(`bridge-video-source-${formKey}`);
+    videoSelect?.addEventListener('change', () => { videoSelect.dataset.savedValue = videoSelect.value; });
     syncBridgeTriggerControls(formKey);
     bridgeSelect.dataset.bridgeReady = 'true';
     updateBridgeEndpointDeviceOptions(formKey);
@@ -1312,6 +1317,12 @@ function applyAdminState(payload) {
   adminState.mustChangePassword = Boolean(payload?.mustChangePassword);
   adminState.userId = payload?.id ?? null;
   adminState.name = payload?.name ?? '';
+  entityMasterDetailState.users.selectedId = null;
+  if (adminState.isGlobalAdmin && adminState.userId != null) {
+    try {
+      entityMasterDetailState.users.selectedId = sessionStorage.getItem(`${ADMIN_SELECTED_USER_STORAGE_PREFIX}${adminState.userId}`);
+    } catch {}
+  }
   if (adminNameLabel) {
     adminNameLabel.textContent = adminState.name || 'Admin';
   }
@@ -1633,6 +1644,7 @@ function setServerReachability(online) {
   dot.title = label;
   if (online === false) {
     setStatusText('status-summary-uptime', 'Offline');
+    renderMediaWorkerCpu(null);
   }
 }
 
@@ -1667,6 +1679,20 @@ function stopServerHealthProbe() {
 function setStatusText(id, value) {
   const element = document.getElementById(id);
   if (element) element.textContent = value;
+}
+
+function renderMediaWorkerCpu(percent) {
+  const meter = document.getElementById('status-worker-cpu-meter');
+  const gauge = document.getElementById('status-worker-cpu-gauge');
+  const unavailable = document.getElementById('status-worker-cpu-unavailable');
+  const available = Number.isFinite(percent) && percent >= 0;
+  if (meter) {
+    meter.hidden = !available;
+    if (available) meter.value = percent;
+  }
+  gauge?.style.setProperty('--gauge-fill', `${available ? Math.min(percent, 100) * 2.7 : 0}deg`);
+  if (unavailable) unavailable.hidden = available;
+  setStatusText('status-worker-cpu-value', available ? `${percent.toFixed(1)}%` : '—');
 }
 
 function formatStatusLatency(networkStats) {
@@ -1928,9 +1954,18 @@ function renderAdminStatus(payload = {}) {
             : feed.configuredAsBridge
               ? 'Bridge configured'
               : '-';
+          const missingRtp = feed.missingRtp || [];
+          const missingTracks = missingRtp.map(kind => kind === 'video' ? 'Video' : 'Audio').join(', ');
+          const rtpWarning = missingRtp.length > 0;
+          const warningLabel = `Online · No RTP received (${missingTracks})`;
+          const direction = feed.connectionType === 'bridge' ? 'Bridge → Server' : 'Client → Server';
+          const portLines = (feed.mediaPorts || []).map(({ kind, protocol, port }) => {
+            const track = kind === 'video' ? 'Video' : 'Audio';
+            return `<div>${escapeHtml(`${track} · ${String(protocol).toUpperCase()} ${port}`)}</div>`;
+          }).join('');
           return `
             <tr>
-              <td>${statusIndicatorHtml(feed)}</td>
+              <td class="${rtpWarning ? 'status-feed-rtp-warning' : ''}">${statusIndicatorHtml({ ...feed, warning: rtpWarning, warningLabel })}</td>
               <td><button type="button" class="status-primary status-user-link" onclick="openFeedFromStatus(${Number(feed.id)})" title="Open settings for ${escapeHtml(feed.name)}">${escapeHtml(feed.name)}</button></td>
               ${showProductionColumn ? '<td class="status-production-spacer" aria-hidden="true"></td>' : ''}
               <td class="status-client" title="${escapeHtml(clientLabel)}">${escapeHtml(clientLabel)}</td>
@@ -1943,10 +1978,11 @@ function renderAdminStatus(payload = {}) {
               <td title="${feed.connectionType === 'bridge' ? (feed.networkStats?.packetLossScope === 'bridge' ? 'RTP packet loss across this Bridge instance; this port has no current packet measurement' : 'RTP packet loss for this Bridge port') : 'WebRTC audio packet loss reported by this client'}">${formatStatusPacketLoss(feed.networkStats)}</td>
               <td>${feed.online ? statusTimeHtml(feed.connectedAt, { suffix: false, empty: '-' }) : '-'}</td>
               <td>${feed.online ? 'Now' : statusTimeHtml(feed.lastSeenAt, { empty: 'Never' })}</td>
+              <td class="status-feed-media-ports">${portLines ? `<div class="status-feed-media-direction">${direction}</div>${portLines}` : '-'}</td>
             </tr>
           `;
         }).join('')
-      : `<tr><td colspan="${showProductionColumn ? 13 : 12}" class="status-empty">No feeds configured.</td></tr>`;
+      : `<tr><td colspan="${showProductionColumn ? 14 : 13}" class="status-empty">No feeds configured.</td></tr>`;
   }
 
   if (statusBridgesBody) {
@@ -2016,6 +2052,7 @@ async function loadAdminStatus({ silent = false } = {}) {
     try {
       const payload = await fetchJSON('/admin/status', { cache: 'no-store' });
       setServerReachability(true);
+      renderMediaWorkerCpu(payload.mediaWorkerCpuPercent);
       updateBridgeRegistryFromStatus(payload);
       renderAdminStatus(payload);
       stopServerHealthProbe();
@@ -2072,6 +2109,8 @@ function startStatusStream() {
           users: refreshUsers,
           conferences: refreshConferences,
           feeds: refreshFeeds,
+          // A conference membership change can be batched with a Bridge update.
+          bridgeRoutingInPlace: !refreshConferences,
         }).catch((error) => {
           console.error('Failed to refresh admin data after a server update:', error);
         });
@@ -2080,6 +2119,9 @@ function startStatusStream() {
     } catch (error) {
       console.error('Failed to parse status event:', error);
     }
+  });
+  statusEventSource.addEventListener('media-worker-cpu', (event) => {
+    renderMediaWorkerCpu(JSON.parse(event.data));
   });
   const handleExpiredSession = () => {
     adminState.isAuthenticated = false;
@@ -2090,6 +2132,7 @@ function startStatusStream() {
   statusEventSource.addEventListener('auth-expired', handleExpiredSession);
   statusEventSource.addEventListener('logged-out', handleExpiredSession);
   statusEventSource.addEventListener('error', () => {
+    renderMediaWorkerCpu(null);
     startServerHealthProbe();
   });
 }
@@ -2102,6 +2145,7 @@ function stopStatusStream() {
   stopServerHealthProbe();
   statusClockTimer = null;
   statusFallbackTimer = null;
+  renderMediaWorkerCpu(null);
   setServerReachability(null);
 }
 
@@ -2203,6 +2247,11 @@ async function syncEntityMasterDetail(kind, items = getEntityMasterDetailItems(k
   const requestedId = preferredId == null ? state.selectedId : preferredId;
   const selected = items.find((item) => Number(item.id) === Number(requestedId)) || items[0] || null;
   state.selectedId = selected?.id ?? null;
+  if (kind === 'users' && selected && adminState.userId != null) {
+    try {
+      sessionStorage.setItem(`${ADMIN_SELECTED_USER_STORAGE_PREFIX}${adminState.userId}`, String(selected.id));
+    } catch {}
+  }
   renderEntityMasterDetailPicker(kind, items);
 
   config.empty?.classList.toggle('is-hidden', Boolean(selected));
@@ -2465,10 +2514,18 @@ function renderProductionMembers(payload) {
   `;
 }
 
-function matrixConnectButton(user = null) {
-  const hint = user ? `Connect all targets for ${user.name}` : 'Connect all users to all targets in this matrix';
-  return `<button type="button" class="matrix-connect${user ? '' : ' matrix-connect--all'}"
-    data-matrix-connect="${user ? user.id : 'all'}" data-user-name="${escapeHtml(user?.name || '')}"
+function matrixConnectButton(user = null, target = null) {
+  let hint = 'Connect all users to all targets in this matrix';
+  let scope = 'data-matrix-connect="all"';
+  if (user) {
+    hint = `Connect all targets for ${user.name}`;
+    scope = `data-matrix-connect="${user.id}" data-user-name="${escapeHtml(user.name)}"`;
+  } else if (target) {
+    hint = `Connect all users to ${target.name}`;
+    scope = `data-matrix-connect="target" data-target-type="${escapeHtml(target.targetType)}" data-target-id="${target.id}" data-target-name="${escapeHtml(target.name)}"`;
+  }
+  return `<button type="button" class="matrix-connect${user || target ? '' : ' matrix-connect--all'}"
+    ${scope}
     title="${escapeHtml(hint)}" aria-label="${escapeHtml(hint)}">
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
       <path d="M10 13a5 5 0 0 0 7.1 0l3-3a5 5 0 0 0-7.1-7.1l-1.7 1.7M14 11a5 5 0 0 0-7.1 0l-3 3a5 5 0 0 0 7.1 7.1l1.7-1.7" />
@@ -2484,19 +2541,29 @@ async function handleMatrixConnectAll(container, button) {
   if (matrixConnectBusy || button.disabled) return;
   const production = container === productionTargetMatrixContainer;
   const productionId = production ? selectedProductionId : null;
-  const userId = button.dataset.matrixConnect === 'all' ? null : Number(button.dataset.matrixConnect);
+  const selection = button.dataset.matrixConnect;
+  const target = selection === 'target' ? {
+    targetType: button.dataset.targetType,
+    targetId: Number(button.dataset.targetId),
+  } : null;
+  const userId = selection === 'all' || target ? null : Number(selection);
   const scope = production ? selectedProductionPayload?.production?.name || 'this production' : 'this matrix';
   const subject = userId === null ? `all users in ${scope}` : button.dataset.userName;
+  const question = target
+    ? `Connect all users in ${scope} to ${button.dataset.targetName}?`
+    : `Connect all available targets for ${subject}?`;
+  const conferenceNote = !target || target.targetType === 'conference'
+    ? ' Conferences will be set to talk and listen.' : '';
   matrixConnectBusy = true;
   const disabled = [];
   try {
     const action = await adminConfirm(
-      `Connect all available targets for ${subject}? Conferences will be set to talk and listen. Existing connections are kept when connecting. Disconnect all removes the connections in this scope. Bridge-managed points are kept.`,
-      { title: 'Connect all targets', confirmLabel: 'Connect all', alternativeLabel: 'Disconnect all' }
+      `${question}${conferenceNote} Existing connections are kept when connecting. Disconnect all removes the connections in this scope. Bridge-managed points are kept.`,
+      { title: target ? 'Connect all users' : 'Connect all targets', confirmLabel: 'Connect all', alternativeLabel: 'Disconnect all', closeInHeader: true }
     );
     if (!action) return;
     const disconnect = action === 'alternative';
-    const operation = disconnect ? 'disconnect-all' : 'connect-all';
+    const operation = `${disconnect ? 'disconnect' : 'connect'}-${target ? 'column' : 'all'}`;
     if (production && selectedProductionId !== productionId) return;
     for (const node of container.querySelectorAll('button:not(:disabled)')) {
       node.disabled = true;
@@ -2505,11 +2572,12 @@ async function handleMatrixConnectAll(container, button) {
     const response = await productionRequest(production
       ? `/admin/productions/${productionId}/targets/${operation}`
       : `/admin/matrix/${operation}`, {
-      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ userId }),
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(target ? { target } : { userId }),
     });
     const result = await response.json();
     if (production) {
       if (selectedProductionId === productionId) await loadProductionDetail(productionId, { preferredOrderUserId: productionOrderUser?.value });
+      for (const id of result.userIds) scheduleUserTargetEditorRefresh(id);
     } else {
       for (const id of result.userIds) {
         cacheUserTargetAssignments(id, await fetchJSON(`/users/${id}/targets`));
@@ -2549,6 +2617,7 @@ function renderProductionTargetMatrix(payload) {
   const columnHeaders = columns.map((column, columnIndex) => `
     <th class="target-matrix__target-column target-matrix__column--${escapeHtml(column.targetType)}" data-matrix-column="${columnIndex}" scope="col" title="${escapeHtml(column.name)}">
       <span class="target-matrix__column-label">${escapeHtml(column.name)}</span>
+      ${matrixConnectButton(null, column)}
     </th>
   `).join('');
   const bodyRows = rowUsers.map((user) => {
@@ -2593,6 +2662,22 @@ function renderProductionTargetMatrix(payload) {
   `;
 }
 
+function createAdminTargetColorButton(productionId, userId, target, { preview, onSaved } = {}) {
+  return window.targetEditor.createColorButton(target, async (color) => {
+    const response = await productionRequest(`/admin/productions/${productionId}/users/${userId}/targets/color`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ targetType: target.targetType, targetId: Number(target.targetId), color }),
+    });
+    if (response.status !== 204) throw new Error('Server did not confirm the target color change');
+    const displayedTarget = Number(selectedProductionPayload?.production.id) === Number(productionId)
+      && selectedProductionPayload.targets[String(userId)]?.find(item =>
+        item.targetType === target.targetType && Number(item.targetId) === Number(target.targetId));
+    if (displayedTarget) displayedTarget.color = color;
+    onSaved?.(color);
+  }, { admin: true, preview });
+}
+
 function renderProductionOrder(payload, preferredUserId = null) {
   if (!productionOrderUser || !productionOrderList) return;
   const current = String(preferredUserId || productionOrderUser.value || payload.members[0]?.id || '');
@@ -2609,6 +2694,9 @@ function renderProductionOrder(payload, preferredUserId = null) {
       <span class="badge">${escapeHtml(target.targetType)}</span>
     </li>
   `).join('') || '<li class="section-note">No target buttons assigned to this member.</li>';
+  [...productionOrderList.querySelectorAll('.draggable-target')].forEach((chip, index) => {
+    chip.append(createAdminTargetColorButton(payload.production.id, userId, targets[index]));
+  });
   initProductionTargetOrdering(Number(userId), productionOrderList);
 }
 
@@ -2723,6 +2811,7 @@ async function loadProductions({ selectId = selectedProductionId } = {}) {
   }
   if (productionSidebar) productionSidebar.hidden = !multipleProductionsEnabled;
   productionLayout?.classList.toggle('production-layout--single', !multipleProductionsEnabled);
+  productionLayout?.classList.toggle('production-layout--scoped-admin', !adminState.isGlobalAdmin);
   productionSummaries = await fetchJSON('/admin/productions');
   if (productionEmpty) productionEmpty.textContent = 'Select a matrix layout to configure it.';
   if (!multipleProductionsEnabled) selectId = mode?.primaryProductionId ?? productionSummaries[0]?.id ?? null;
@@ -2929,6 +3018,7 @@ function renderTargetMatrix(users, conferences, feeds) {
   const columnHeaders = columns.map((column, columnIndex) => `
     <th class="target-matrix__target-column target-matrix__column--${escapeHtml(column.targetType)}" data-matrix-column="${columnIndex}" scope="col" title="${escapeHtml(column.name)}">
       <span class="target-matrix__column-label">${escapeHtml(column.name)}</span>
+      ${matrixConnectButton(null, column)}
     </th>
   `).join('');
   const bodyRows = rowUsers.map((user) => {
@@ -3086,20 +3176,81 @@ async function restoreOpenListState(state = {}) {
   }
 }
 
-async function refreshAdminLists({ users: refreshUsers = false, conferences: refreshConferences = false, feeds: refreshFeeds = false } = {}) {
-  const { users, conferences, feeds, bridges } = await fetchAdminCollections();
+const renderedBridgeCollections = { users: null, feeds: null };
+const bridgeRoutingSelects = {
+  bridge_device: 'device',
+  bridge_input_device: 'input-device',
+  bridge_output_device: 'output-device',
+  bridge_video_source: 'video-source',
+};
+const bridgeRoutingRefreshFields = new Set([
+  ...Object.keys(bridgeRoutingSelects),
+  'bridge_input_left_channel', 'bridge_input_right_channel',
+  'bridge_output_left_channel', 'bridge_output_right_channel',
+  'bridge_updated_at', 'last_online_at',
+]);
 
-  if (refreshUsers) {
+function syncBridgeRoutingInPlace(kind, items) {
+  const previous = renderedBridgeCollections[kind];
+  if (!previous) return false;
+  const withoutRouting = (key, value) => bridgeRoutingRefreshFields.has(key) ? undefined : value;
+  if (JSON.stringify(previous, withoutRouting) !== JSON.stringify(items, withoutRouting)) return false;
+
+  // Choosing a channel may complete a save that also assigns a new device.
+  // Keep the form mounted when it already shows those device assignments.
+  const formKeys = items.map(item => kind === 'users' ? String(item.id) : `feed-${item.id}`);
+  const devicesAlreadyShown = items.every((item, index) => (
+    Object.entries(bridgeRoutingSelects).every(([field, selectName]) => (
+      item[field] === previous[index][field]
+      || document.getElementById(`bridge-${selectName}-${formKeys[index]}`)?.value === item[field]
+    ))
+  ));
+  if (!devicesAlreadyShown) return false;
+
+  items.forEach((item, index) => {
+    const formKey = formKeys[index];
+    for (const direction of ['input', 'output']) {
+      const leftKey = `bridge_${direction}_left_channel`;
+      const rightKey = `bridge_${direction}_right_channel`;
+      if (item[leftKey] === previous[index][leftKey] && item[rightKey] === previous[index][rightKey]) continue;
+
+      const pair = document.getElementById(`bridge-${direction}-pair-${formKey}`);
+      if (!pair) continue;
+      const savedPair = pair.dataset.savedLeft && pair.dataset.savedRight
+        ? `${pair.dataset.savedLeft}:${pair.dataset.savedRight}` : '';
+      pair.dataset.savedLeft = valueOrEmpty(item[leftKey]);
+      pair.dataset.savedRight = valueOrEmpty(item[rightKey]);
+      // An update from another client must not overwrite an edit in progress.
+      if (pair.value === savedPair) {
+        const selected = pair.dataset.savedLeft && pair.dataset.savedRight
+          ? `${pair.dataset.savedLeft}:${pair.dataset.savedRight}` : '';
+        updateBridgeEndpointPairOptions(formKey, direction, selected);
+      }
+    }
+  });
+  renderedBridgeCollections[kind] = items.map(item => ({ ...item }));
+  return true;
+}
+
+async function refreshAdminLists({
+  users: refreshUsers = false, conferences: refreshConferences = false, feeds: refreshFeeds = false,
+  bridgeRoutingInPlace = false,
+} = {}) {
+  const { users, conferences, feeds, bridges } = await fetchAdminCollections();
+  const rebuildUsers = refreshUsers && !(bridgeRoutingInPlace && syncBridgeRoutingInPlace('users', users));
+  const rebuildFeeds = refreshFeeds && !(bridgeRoutingInPlace && syncBridgeRoutingInPlace('feeds', feeds));
+
+  if (rebuildUsers) {
     await renderUserList(users, conferences, feeds, bridges);
   }
-  if (refreshFeeds) {
+  if (rebuildFeeds) {
     await renderFeedList(feeds);
   }
   if (refreshConferences) {
     await renderConferenceList(conferences, users);
   }
 
-  if (refreshUsers || refreshConferences || refreshFeeds) {
+  if (rebuildUsers || refreshConferences || rebuildFeeds) {
     renderTargetMatrix(users, conferences, feeds);
     await loadProductions({ selectId: selectedProductionId });
   }
@@ -3148,6 +3299,7 @@ async function saveUserTargetAddRemove(userId, toggle) {
 }
 
 async function renderUserList(users, conferences, feeds, bridges = currentBridgeRegistry) {
+  renderedBridgeCollections.users = users.map(user => ({ ...user }));
   currentBridgeRegistry = Array.isArray(bridges) ? bridges : [];
   targetAssignmentsByUser.clear();
   const userList = document.getElementById('user-list');
@@ -3291,18 +3443,28 @@ async function renderUserList(users, conferences, feeds, bridges = currentBridge
               <span>Allow target add/remove</span>
             </label>
           </div>
-          ${multipleProductionsEnabled ? '' : `
-          <div class="inline-controls">
-            <select id="add-target-type-${user.id}">
+          ${multipleProductionsEnabled ? `
+          <div class="field-group">
+            <label for="target-production-${user.id}">Production</label>
+            <select id="target-production-${user.id}">
+              ${productionSummaries.filter(production => user.targetProductionIds?.includes(production.id))
+                .map(production => `<option value="${production.id}">${escapeHtml(production.name)}</option>`).join('')
+                || '<option value="">No productions assigned</option>'}
+            </select>
+          </div>
+          ` : ''}
+          <div class="inline-controls user-target-actions">
+            <select id="add-target-type-${user.id}" aria-label="Target type" disabled>
               <option value="user">User</option>
               <option value="conference">Conference</option>
               <option value="feed">Feed</option>
             </select>
-            <select id="add-target-id-${user.id}"></select>
-            <button type="button" id="add-target-btn-${user.id}" class="small" onclick="addTarget(${user.id})">Add target</button>
+            <select id="add-target-id-${user.id}" aria-label="Target to add" disabled></select>
+            <button type="button" id="add-target-btn-${user.id}" class="small" onclick="addTarget(${user.id})" disabled>Add target</button>
+            <button type="button" id="reset-target-colors-${user.id}" class="small user-target-reset-colors" disabled>Reset colors</button>
           </div>
+          <p id="user-targets-status-${user.id}" class="section-note" role="status" hidden></p>
           <ul id="user-targets-${user.id}"></ul>
-          `}
         </div>
       `;
     const detailControls = targetControls || bridgeControls
@@ -3337,10 +3499,24 @@ async function renderUserList(users, conferences, feeds, bridges = currentBridge
     `;
 
     userList.appendChild(li);
+    const productionSelect = document.getElementById(`target-production-${user.id}`);
+    if (productionSelect) {
+      const storageKey = `${ADMIN_TARGET_PRODUCTION_STORAGE_PREFIX}${adminState.userId}:${user.id}`;
+      let preferred = userTargetProductionSelections.get(storageKey);
+      try { preferred ??= sessionStorage.getItem(storageKey); } catch {}
+      preferred ??= String(selectedProductionId);
+      if ([...productionSelect.options].some(option => option.value === preferred)) productionSelect.value = preferred;
+      productionSelect.disabled = !productionSelect.value;
+      productionSelect.addEventListener('change', () => {
+        userTargetProductionSelections.set(storageKey, productionSelect.value);
+        try { sessionStorage.setItem(storageKey, productionSelect.value); } catch {}
+        loadUserTargets(user.id, users, conferences, feeds).catch(console.error);
+      });
+    }
   }
 
   const targetLoads = await Promise.allSettled(visibleUsers.map(async (user) => {
-    if (user.is_superadmin || multipleProductionsEnabled) {
+    if (user.is_superadmin) {
       cacheUserTargetAssignments(user.id, []);
       await loadBridgeTriggerTargets(user.id);
       return;
@@ -3378,6 +3554,7 @@ async function saveFeedVideoPermission(feedId, allowed, control) {
 }
 
 async function renderFeedList(feeds) {
+  renderedBridgeCollections.feeds = feeds.map(feed => ({ ...feed }));
   const feedList = document.getElementById('feed-list');
   feedList.innerHTML = '';
 
@@ -3662,16 +3839,53 @@ function formatRtcPortRange(start, end) {
   return `${startNumber}-${endNumber}`;
 }
 
+const rtcPortsForm = document.getElementById('rtc-ports-form');
+const rtcSharedPortEnabled = document.getElementById('rtc-shared-port-enabled');
+const rtcPortTooltip = document.getElementById('rtc-port-tooltip');
+const rtcPortMode = rtcPortTooltip?.parentElement;
+
+function syncRtcPortFields() {
+  const shared = rtcSharedPortEnabled.checked;
+  const sharedField = document.getElementById('rtc-shared-port-field');
+  sharedField.hidden = !shared;
+  sharedField.querySelector('input').disabled = !shared;
+  document.getElementById('rtc-port-start-label').textContent = shared ? 'Plain RTP start port' : 'Range start port';
+  document.getElementById('rtc-port-count-label').textContent = shared ? 'Plain RTP port count' : 'Number of ports';
+}
+
+rtcSharedPortEnabled?.addEventListener('change', syncRtcPortFields);
+for (const event of ['pointerenter', 'focusin']) {
+  rtcPortMode?.addEventListener(event, () => rtcPortMode.removeAttribute('data-tip-dismissed'));
+}
+document.addEventListener('keydown', (event) => {
+  if (event.key === 'Escape' && rtcPortTooltip && getComputedStyle(rtcPortTooltip).visibility === 'visible') {
+    rtcPortMode.setAttribute('data-tip-dismissed', '');
+  }
+});
+
 async function loadRtcPortSettings() {
   const payload = await fetchJSON('/admin/settings/rtc-ports');
+  const activeWebRtcEl = document.getElementById('rtc-ports-active-webrtc');
   const activeRangeEl = document.getElementById('rtc-ports-active-range');
+  const sharedPortInput = document.getElementById('rtc-shared-port');
   const startInput = document.getElementById('rtc-port-start');
   const countInput = document.getElementById('rtc-port-count');
   const restartHintEl = document.getElementById('rtc-ports-restart-hint');
   const overrideHintEl = document.getElementById('rtc-ports-override-hint');
 
+  const activeRange = formatRtcPortRange(payload?.activeRtcPortStart, payload?.activeRtcPortEnd);
+  if (activeWebRtcEl) {
+    activeWebRtcEl.textContent = payload?.activeWebRtcSharedPort
+      ? `${payload.activeWebRtcSharedPort} (UDP/TCP, shared)`
+      : `${activeRange} (per transport)`;
+  }
   if (activeRangeEl) {
-    activeRangeEl.textContent = formatRtcPortRange(payload?.activeRtcPortStart, payload?.activeRtcPortEnd);
+    activeRangeEl.textContent = activeRange;
+  }
+  if (sharedPortInput) {
+    sharedPortInput.value = payload?.webRtcSharedPort ?? sharedPortInput.defaultValue;
+    rtcSharedPortEnabled.checked = payload?.webRtcSharedPort != null;
+    syncRtcPortFields();
   }
   if (startInput) {
     startInput.value = payload?.rtcPortStart ?? '';
@@ -3680,13 +3894,9 @@ async function loadRtcPortSettings() {
     countInput.value = payload?.rtcPortCount ?? '';
   }
   if (restartHintEl) {
-    if (payload?.environmentOverride) {
-      restartHintEl.textContent = 'An environment override is currently active for RTC ports.';
-    } else {
-      restartHintEl.textContent = payload?.restartRequired
-        ? 'Saved. Restart the server to apply the new RTC port range.'
-        : 'Current RTC port range matches the saved setting.';
-    }
+    restartHintEl.textContent = payload?.restartRequired
+      ? 'Saved. Restart the server to apply the RTC port changes.'
+      : 'Changes require a server restart to take effect.';
   }
   if (overrideHintEl) {
     overrideHintEl.classList.toggle('is-hidden', !payload?.environmentOverride);
@@ -3713,6 +3923,9 @@ async function loadGuestLoginSettings() {
 async function loadDefaultClientSettings() {
   const payload = await fetchJSON('/admin/settings/default-client');
   const settings = payload?.settings || {};
+  window.targetEditor.setTargetColors(settings.targetAppearance?.colors);
+  const keepTargetBackground = document.getElementById('default-client-keep-target-background');
+  if (keepTargetBackground) keepTargetBackground.checked = settings.targetAppearance?.keepBackgroundWhileTalking === true;
   if (defaultClientAudioProfile) defaultClientAudioProfile.value = settings.audioProfile || 'ultra-low';
   if (defaultClientDimAmount) defaultClientDimAmount.value = String(settings.dimAmountDb ?? -15);
   if (defaultClientDimSelf) defaultClientDimSelf.checked = settings.dimFeedsWhileSpeaking === true;
@@ -3888,17 +4101,21 @@ async function updateConferenceParticipantOptions(confId, allUsers, previousInde
   selectNextByIndex(select, previousIndex);
 }
 
-function createAssignmentChip(label, onRemove) {
+function createAssignmentChip(label, onRemove, { icon = false } = {}) {
   const chip = document.createElement('li');
   chip.className = 'list-chip';
   const name = document.createElement('span');
   name.className = 'chip-label';
   name.textContent = String(label ?? '');
-  const remove = document.createElement('button');
-  remove.type = 'button';
-  remove.className = 'small danger';
-  remove.textContent = 'Remove';
-  remove.addEventListener('click', onRemove);
+  const remove = icon
+    ? window.targetEditor.createRemoveButton(label, onRemove, 'small danger icon-button target-remove-button')
+    : document.createElement('button');
+  if (!icon) {
+    remove.type = 'button';
+    remove.className = 'small danger';
+    remove.textContent = 'Remove';
+    remove.addEventListener('click', onRemove);
+  }
   chip.append(name, remove);
   return chip;
 }
@@ -3924,30 +4141,91 @@ async function renderConferenceParticipantList(confId) {
   )));
 }
 
-// Fetch and render targets + rebuild the “type → id” dropdown
+function adminUserTargetPath(userId, productionId) {
+  return productionId ? `/admin/productions/${productionId}/users/${userId}/targets` : `/users/${userId}/targets`;
+}
+
 async function loadUserTargets(userId, allUsers, allConfs, allFeeds = []) {
-  const targets = await fetchJSON(`/users/${userId}/targets`);
-  cacheUserTargetAssignments(userId, targets);
-  const usedByType = targets.reduce((acc, target) => {
-    const type = String(target.targetType || '');
-    const id = String(target.targetId || '');
-    if (!type) return acc;
-    if (!acc[type]) acc[type] = new Set();
-    acc[type].add(id);
-    return acc;
-  }, {});
   const ul = document.getElementById(`user-targets-${userId}`);
+  if (!ul) return;
+  const productionSelect = document.getElementById(`target-production-${userId}`);
+  const productionId = productionSelect?.value;
+  const path = adminUserTargetPath(userId, productionId);
+  const selType = document.getElementById(`add-target-type-${userId}`);
+  const selId = document.getElementById(`add-target-id-${userId}`);
+  const addBtn = document.getElementById(`add-target-btn-${userId}`);
+  const resetColors = document.getElementById(`reset-target-colors-${userId}`);
+  const status = document.getElementById(`user-targets-status-${userId}`);
+  const load = Symbol();
+  ul.targetLoad = load;
+  selType.disabled = selId.disabled = addBtn.disabled = true;
+  if (resetColors) resetColors.disabled = true;
+  if (ul.dataset.productionId !== (productionId || '')) ul.replaceChildren();
+  ul.dataset.productionId = productionId || '';
   updateBridgeTriggerTargetOptions(userId, [
     ...allUsers.filter(user => !user.is_superadmin && !user.is_guest_profile && Number(user.id) !== Number(userId))
       .map(user => ({ type: 'user', id: user.id, name: user.name })),
     ...allConfs.map(conference => ({ type: 'conference', id: conference.id, name: conference.name })),
   ]);
-  if (!ul) return;
+  if (productionSelect && !productionId) return;
+
+  status.hidden = false;
+  status.textContent = 'Loading targets…';
+  let targets, available;
+  try {
+    const payload = await fetchJSON(path);
+    if (!ul.isConnected || ul.targetLoad !== load) return;
+    targets = productionId ? payload.targets : payload;
+    available = productionId ? payload.available : [
+      ...allUsers.filter(user => !user.is_superadmin && !user.is_guest_profile && Number(user.id) !== Number(userId))
+        .map(user => ({ targetType: 'user', targetId: user.id, name: user.name })),
+      ...allConfs.map(conference => ({ targetType: 'conference', targetId: conference.id, name: conference.name })),
+      ...allFeeds.map(feed => ({ targetType: 'feed', targetId: feed.id, name: feed.name })),
+    ];
+  } catch (error) {
+    if (ul.isConnected && ul.targetLoad === load) status.textContent = error.message || 'Could not load targets';
+    throw error;
+  }
+
+  if (!productionId) cacheUserTargetAssignments(userId, targets);
+  const used = new Set(targets.map(target => targetAssignmentKey(target.targetType, target.targetId)));
+  const colorProductionId = productionId || productionSummaries.find(production => production.isPrimary)?.id;
+  let resetting = false;
+  const syncResetButton = () => {
+    if (resetColors && ul.targetLoad === load) {
+      resetColors.disabled = resetting || !colorProductionId || !targets.some(target => target.color);
+    }
+  };
+  if (resetColors) {
+    resetColors.onclick = async () => {
+      resetting = true;
+      syncResetButton();
+      try {
+        const response = await productionRequest(`/admin/productions/${colorProductionId}/users/${userId}/targets/colors`, {
+          method: 'DELETE',
+        });
+        if (response.status !== 204) throw new Error('Server did not confirm the target color reset');
+        if (Number(selectedProductionPayload?.production.id) === Number(colorProductionId)) {
+          selectedProductionPayload.targets[String(userId)]?.forEach(target => { delete target.color; });
+          renderProductionOrder(selectedProductionPayload, productionOrderUser?.value);
+        }
+        if (ul.isConnected && ul.targetLoad === load) await loadUserTargets(userId, allUsers, allConfs, allFeeds);
+        showMessage('Target colors reset', 'success', 'user');
+      } catch (error) {
+        showMessage(error.message || 'Could not reset target colors', 'error', 'user');
+      } finally {
+        resetting = false;
+        syncResetButton();
+      }
+    };
+    syncResetButton();
+  }
+  status.hidden = targets.length > 0;
+  status.textContent = targets.length ? '' : 'No target buttons assigned.';
   ul.replaceChildren(...targets.map(t => {
-    const isConference = t.targetType === 'conference';
     const targetType = String(t.targetType ?? '');
     const targetId = String(t.targetId ?? '');
-    const chip = createAssignmentChip(t.name, () => removeTarget(userId, targetType, targetId));
+    const chip = createAssignmentChip(t.name, () => removeTarget(userId, targetType, targetId, productionId), { icon: true });
     chip.classList.add('draggable-target');
     chip.draggable = true;
     chip.dataset.type = targetType;
@@ -3961,45 +4239,31 @@ async function loadUserTargets(userId, allUsers, allConfs, allFeeds = []) {
     badge.className = 'badge';
     badge.textContent = targetType;
     chip.insertBefore(badge, chip.lastElementChild);
-    if (isConference) {
-      const membership = document.createElement('span');
-      membership.className = 'badge';
-      membership.title = 'Conference membership';
-      membership.textContent = 'membership';
-      chip.insertBefore(membership, chip.lastElementChild);
+    if (targetType === 'conference' && t.canTalk === false) {
+      const listenOnly = document.createElement('span');
+      listenOnly.className = 'badge';
+      listenOnly.textContent = 'Listen only';
+      chip.insertBefore(listenOnly, chip.lastElementChild);
+    }
+    if (colorProductionId) {
+      const colorButton = createAdminTargetColorButton(colorProductionId, userId, t, {
+        preview: chip,
+        onSaved(color) {
+          t.color = color;
+          syncResetButton();
+        },
+      });
+      chip.insertBefore(colorButton, chip.lastElementChild);
     }
     return chip;
   }));
   initTargetOrdering(userId, ul);
 
-  const selType = document.getElementById(`add-target-type-${userId}`);
-  const selId   = document.getElementById(`add-target-id-${userId}`);
-  const addBtn  = document.getElementById(`add-target-btn-${userId}`);
+  selType.disabled = false;
   const refreshTargetSelectors = () => {
-    const type = selType.value;
-    const selectableUsers = allUsers.filter(item => (
-      !item.is_superadmin &&
-      !item.is_guest_profile &&
-      Number(item.id) !== Number(userId)
-    ));
-    let options = [];
-    if (type === 'user') {
-      const used = usedByType.user || new Set();
-      options = selectableUsers
-        .filter(item => !used.has(String(item.id)))
-        .map(item => `<option value="${item.id}">${escapeHtml(item.name)}</option>`);
-    } else if (type === 'conference') {
-      const used = usedByType.conference || new Set();
-      options = allConfs
-        .filter(item => !used.has(String(item.id)))
-        .map(item => `<option value="${item.id}">${escapeHtml(item.name)}</option>`);
-    } else if (type === 'feed') {
-      const used = usedByType.feed || new Set();
-      options = allFeeds
-        .filter(item => !used.has(String(item.id)))
-        .map(item => `<option value="${item.id}">${escapeHtml(item.name)}</option>`);
-    }
-
+    const options = available.filter(item => (
+      item.targetType === selType.value && !used.has(targetAssignmentKey(item.targetType, item.targetId))
+    )).map(item => `<option value="${item.targetId}">${escapeHtml(item.name)}</option>`);
     if (options.length === 0) {
       selId.disabled = true;
       selId.innerHTML = '<option value="" disabled selected>No entries available</option>';
@@ -4149,7 +4413,7 @@ async function saveTargetOrder(userId, ul) {
   }));
 
   try {
-    const res = await authedFetch(`/users/${userId}/targets/order`, {
+    const res = await authedFetch(`${adminUserTargetPath(userId, ul.dataset.productionId)}/order`, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ items }),
@@ -4172,8 +4436,9 @@ window.addTarget = async function(userId) {
   const type = typeSelect?.value;
   const id = idSelect?.value;
   const prevIdIndex = idSelect?.selectedIndex ?? -1;
+  const productionId = document.getElementById(`target-production-${userId}`)?.value;
   try {
-    const res = await authedFetch(`/users/${userId}/targets`, {
+    const res = await authedFetch(adminUserTargetPath(userId, productionId), {
       method: 'POST',
       headers: {'Content-Type': 'application/json'},
       body: JSON.stringify({ targetType: type, targetId: id })
@@ -4181,9 +4446,11 @@ window.addTarget = async function(userId) {
     if (!res.ok) {
       showMessage('❌ Failed to add target', 'error', 'user');
     } else {
-      setCachedTargetAssignment(userId, type, id, true);
-      if (type === 'conference') {
-        scheduleConferenceMembershipEditorRefresh(id, userId);
+      if (!productionId) {
+        setCachedTargetAssignment(userId, type, id, true);
+        if (type === 'conference') scheduleConferenceMembershipEditorRefresh(id, userId);
+      } else if (Number(productionId) === selectedProductionId) {
+        await loadProductionDetail(productionId);
       }
       // Refresh only that user’s target list
       const users = await fetchJSON('/users');
@@ -4192,6 +4459,7 @@ window.addTarget = async function(userId) {
       await loadUserTargets(userId, users, confs, feeds);
       const nextTypeSelect = document.getElementById(`add-target-type-${userId}`);
       const nextIdSelect = document.getElementById(`add-target-id-${userId}`);
+      if (document.getElementById(`target-production-${userId}`)?.value !== productionId) return;
       if (nextTypeSelect && type) {
         nextTypeSelect.value = type;
         nextTypeSelect.dispatchEvent(new Event('change'));
@@ -4207,17 +4475,19 @@ window.addTarget = async function(userId) {
 };
 
 // Called by each 🗑️ in the target list
-window.removeTarget = async function(userId, type, tid) {
+window.removeTarget = async function(userId, type, tid, productionId) {
   try {
     const res = await authedFetch(
-      `/users/${userId}/targets/${type}/${tid}`, { method: 'DELETE' }
+      `${adminUserTargetPath(userId, productionId)}/${type}/${tid}`, { method: 'DELETE' }
     );
     if (!res.ok) {
       showMessage('❌ Failed to remove target', 'error', 'user');
     } else {
-      setCachedTargetAssignment(userId, type, tid, false);
-      if (type === 'conference') {
-        scheduleConferenceMembershipEditorRefresh(tid, userId);
+      if (!productionId) {
+        setCachedTargetAssignment(userId, type, tid, false);
+        if (type === 'conference') scheduleConferenceMembershipEditorRefresh(tid, userId);
+      } else if (Number(productionId) === selectedProductionId) {
+        await loadProductionDetail(productionId);
       }
       const users = await fetchJSON('/users');
       const confs = await fetchJSON('/conferences');
@@ -4859,19 +5129,17 @@ document.getElementById('media-network-form')?.addEventListener('submit', async 
   }
 });
 
-document.getElementById('rtc-ports-form')?.addEventListener('submit', async (e) => {
+rtcPortsForm?.addEventListener('submit', async (e) => {
   e.preventDefault();
-  const rtcPortStart = document.getElementById('rtc-port-start')?.value?.trim() || '';
-  const rtcPortCount = document.getElementById('rtc-port-count')?.value?.trim() || '';
+  const settings = Object.fromEntries(new FormData(rtcPortsForm));
+  const portInput = rtcPortsForm.elements.webRtcSharedPort;
+  settings.webRtcSharedPort = portInput.disabled ? null : portInput.value || portInput.defaultValue;
 
   try {
     const res = await authedFetch('/admin/settings/rtc-ports', {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        rtcPortStart,
-        rtcPortCount,
-      }),
+      body: JSON.stringify(settings),
     });
 
     if (!res.ok) {
@@ -4883,11 +5151,11 @@ document.getElementById('rtc-ports-form')?.addEventListener('submit', async (e) 
     const payload = await res.json();
     await loadRtcPortSettings();
     showMessage(
-      payload.environmentOverride
-        ? '✅ RTC port range saved. An environment override is currently active.'
-        : payload.restartRequired
-          ? '✅ RTC port range saved. Restart the server to apply it.'
-          : '✅ RTC port range saved.',
+      payload.restartRequired
+        ? '✅ RTC ports saved. Restart the server to apply the changes.'
+        : payload.environmentOverride
+          ? '✅ RTC ports saved. The active range is set by environment variables.'
+          : '✅ RTC ports saved.',
       'success',
       'config'
     );
@@ -4947,26 +5215,40 @@ function readDefaultClientSettings() {
   };
 }
 if (defaultClientSettingsForm) {
+  const appearancePath = '/admin/settings/target-appearance';
+  const appearanceContainer = document.getElementById('default-client-target-appearance');
+  const keepTargetBackground = document.getElementById('default-client-keep-target-background');
+  if (appearanceContainer) {
+    appearanceContainer.append(window.targetEditor.createAppearanceButton(appearancePath, async () => {
+      const { settings } = await fetchJSON('/admin/settings/default-client');
+      return settings.targetAppearance;
+    }, async appearance => {
+      const { targetAppearance } = await saveAdminJson(appearancePath, appearance);
+      window.targetEditor.setTargetColors(targetAppearance.colors);
+      showMessage('Colors saved.', 'success', 'config');
+    }));
+  }
   const keys = ['dimFeedsWhileSpeaking', 'dimWhenAddressed', 'audioAutoProcessing', 'playConnectionSounds', 'showIncomingLevels', 'leftHandMode', 'bigMainButton', 'lockMultipleTargets', 'tapToLock', 'allowTargetRearrange', 'allowTargetAddRemove', 'allowFeedVideo'];
   const applyButtons = new Map();
   const saver = globalThis.TalktomeAdminAutoSave.create({
     render: (text, retry) => renderAutoSaveFeedback('defaults-auto-save-status', text, retry),
     async save(key, value) {
       if (key === 'settings') return saveAdminJson('/admin/settings/default-client', { ...value, applyToAll: [] });
+      if (key === 'keep-target-background') return saveAdminJson(appearancePath, { keepBackgroundWhileTalking: value });
       const entry = applyButtons.get(value.key);
       try {
         return await saveAdminJson('/admin/settings/default-client', { ...readDefaultClientSettings(), [value.key]: value.value, applyToAll: [value.key] });
       } finally { if (entry) { entry.input.disabled = false; entry.button.disabled = false; } }
     },
     async onSaved(key, value) {
-      if (key === 'settings') return;
+      if (!key.startsWith('apply:')) return;
       const entry = applyButtons.get(value.key);
       if (entry) { entry.original = entry.input.checked; entry.button.hidden = true; }
       saver.request('settings', readDefaultClientSettings);
       await refreshAdminLists({ users: true, feeds: true });
     },
   });
-  defaultClientSettingsForm.querySelectorAll('.default-client-setting-toggle').forEach((row, index) => {
+  defaultClientSettingsForm.querySelectorAll('div.default-client-setting-toggle').forEach((row, index) => {
     const input = row.querySelector('input[role="switch"]'), text = row.querySelector('span:first-child');
     text.id = `${input.id}-label`; input.setAttribute('aria-labelledby', text.id);
     const controls = document.createElement('span'); controls.className = 'default-client-setting-controls';
@@ -4989,7 +5271,13 @@ if (defaultClientSettingsForm) {
   defaultClientSettingsForm.addEventListener('defaults-loaded', () => {
     for (const entry of applyButtons.values()) { entry.original = entry.input.checked; entry.button.hidden = true; }
   });
-  defaultClientSettingsForm.addEventListener('change', () => saver.request('settings', readDefaultClientSettings));
+  defaultClientSettingsForm.addEventListener('change', event => {
+    if (event.target === keepTargetBackground) {
+      saver.request('keep-target-background', () => keepTargetBackground.checked);
+    } else {
+      saver.request('settings', readDefaultClientSettings);
+    }
+  });
   defaultClientSettingsForm.addEventListener('submit', event => { event.preventDefault(); saver.request('settings', readDefaultClientSettings); });
 }
 
@@ -5369,6 +5657,7 @@ async function handleProductionTargetToggle(toggle, forcedEnabled = null) {
       ));
     }
     renderProductionOrder(selectedProductionPayload, productionOrderUser?.value);
+    scheduleUserTargetEditorRefresh(userId);
   } catch (error) {
     setProductionTargetToggleState(toggle, previousState);
     showMessage(error.message || 'Target update failed', 'error', 'productions');
@@ -5393,6 +5682,7 @@ multipleProductionsInput?.addEventListener('change', async () => {
       body: JSON.stringify({ enabled }),
     });
     await loadProductions({ selectId: selectedProductionId });
+    await fetchAdminCollections();
     await Promise.all([
       renderUserList(
         currentAdminCatalog.users,
@@ -5460,6 +5750,8 @@ productionRenameButton?.addEventListener('click', async () => {
       body: JSON.stringify({ name }),
     });
     await loadProductions({ selectId: selectedProductionId });
+    const { users, conferences, feeds, bridges } = await fetchAdminCollections();
+    await renderUserList(users, conferences, feeds, bridges);
     showMessage('Production renamed.', 'success', 'productions');
   } catch (error) {
     showMessage(error.message || 'Failed to rename production', 'error', 'productions');
@@ -5480,6 +5772,8 @@ productionDeleteButton?.addEventListener('click', async () => {
     await productionRequest(`/admin/productions/${selectedProductionId}`, { method: 'DELETE' });
     selectedProductionId = null;
     await loadProductions();
+    const { users, conferences, feeds, bridges } = await fetchAdminCollections();
+    await renderUserList(users, conferences, feeds, bridges);
     showMessage('Production deleted.', 'success', 'productions');
   } catch (error) {
     showMessage(error.message || 'Failed to delete production', 'error', 'productions');
@@ -5508,6 +5802,10 @@ async function updateProductionEntity(button, shouldBeMember) {
     await loadProductionDetail(selectedProductionId, {
       preferredOrderUserId: entityType === 'user' && shouldBeMember ? entityId : null,
     });
+    if (entityType === 'user' && adminState.isGlobalAdmin && multipleProductionsEnabled) {
+      const { users, conferences, feeds, bridges } = await fetchAdminCollections();
+      await renderUserList(users, conferences, feeds, bridges);
+    }
   } catch (error) {
     button.disabled = false;
     showMessage(error.message || 'Failed to update production contents', 'error', 'matrix');

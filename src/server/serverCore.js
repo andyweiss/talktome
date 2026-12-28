@@ -12,6 +12,7 @@ const bcrypt = require("bcryptjs");
 const crypto = require("crypto");
 const os = require("os");
 const dgram = require("dgram");
+const { buildMdnsReply, MDNS_PORT } = require("./mdnsResponder");
 const selfsigned = require("selfsigned");
 const QRCode = require("qrcode");
 const { resolveServerAppVersion } = require("./appVersion");
@@ -26,8 +27,9 @@ const {
 const { normalizeRegisteredClientType, normalizeClientVersion, normalizeClientBuild, describeStatusClient, statusRemoteAddress } = require("./statusClient");
 const { getFreshClientDeviceStatus, recordClientDeviceStatus, normalizeClientDeviceStatus } = require('./clientDeviceStatus');
 const { resetPeerMediaTransportStatus, updatePeerMediaTransportStatus, describePeerMediaStatus } = require("./mediaStatus");
+const { describeFeedRtp, sampleFeedProducer } = require("./feedRtpStatus");
 const { buildGuestLoginUrl, buildLoginUrl, buildMediaNetworkQrTargets, normalizeConnectUrl, selectAdminQrUrl } = require("./qrConnectUrl");
-const { buildWebRtcListenInfos, resolveClientIceConfig } = require("./webrtcConfig");
+const { buildWebRtcListenInfos, normalizeWebRtcSharedPort, resolveClientIceConfig } = require("./webrtcConfig");
 const { normalizeWebAccess, resolveWebAccess, createWebServer, requestConnectOrigin } = require("./webAccess");
 const { isRunningInContainer } = require("./runtimeEnvironment");
 const {
@@ -214,6 +216,9 @@ const {
   setProductionConferenceListenOnly,
   removeProductionConferenceMembership,
   getProductionTargets,
+  setProductionTargetColor,
+  resetProductionTargetColors,
+  ensureSingleProductionCatalog,
   getAvailableProductionTargets,
   editProductionTarget,
   getBridgeTargetsForUser,
@@ -667,6 +672,10 @@ function resolveTransportAnnouncedAddress() {
   return resolveTransportMediaRoute({ env: process.env, availableInterfaces });
 }
 
+function resolveWebRtcMediaRoute() {
+  return sharedWebRtcMediaRoute ?? resolveTransportAnnouncedAddress();
+}
+
 function getActiveRtcAddresses(mediaRoute) {
   const candidates = Array.isArray(mediaRoute?.candidateAddresses)
     ? mediaRoute.candidateAddresses
@@ -801,6 +810,7 @@ const browserSessions = createBrowserSessionStore({
 });
 const adminStatusStreams = new Set();
 let adminStatusBroadcastTimer = null;
+let mediaWorkerCpuPercent = null;
 let pendingAdminStatusReason = "status-changed";
 let pendingAdminStatusRefresh = { users: false, conferences: false, feeds: false };
 let containerRestartScheduled = false;
@@ -976,6 +986,42 @@ function writeAdminStatusEvent(stream, event, payload) {
     adminStatusStreams.delete(stream);
     clearInterval(stream.heartbeat);
     return false;
+  }
+}
+
+let previousMediaWorkerCpuSample = null;
+let mediaWorkerCpuSamplePending = false;
+
+function publishMediaWorkerCpu(percent) {
+  if (percent === mediaWorkerCpuPercent) return;
+  mediaWorkerCpuPercent = percent;
+  for (const stream of adminStatusStreams) {
+    writeAdminStatusEvent(stream, "media-worker-cpu", percent);
+  }
+}
+
+async function sampleMediaWorkerCpu() {
+  if (mediaWorkerCpuSamplePending) {
+    publishMediaWorkerCpu(null);
+    return;
+  }
+  mediaWorkerCpuSamplePending = true;
+  try {
+    const { ru_utime, ru_stime } = await worker.getResourceUsage();
+    const sample = { at: performance.now(), cpuMs: ru_utime + ru_stime };
+    const previous = previousMediaWorkerCpuSample;
+    previousMediaWorkerCpuSample = sample;
+    if (previous && sample.at > previous.at && sample.cpuMs >= previous.cpuMs) {
+      const percent = 100 * (sample.cpuMs - previous.cpuMs) / (sample.at - previous.at);
+      publishMediaWorkerCpu(Math.round(percent * 10) / 10);
+    } else {
+      publishMediaWorkerCpu(null);
+    }
+  } catch {
+    previousMediaWorkerCpuSample = null;
+    publishMediaWorkerCpu(null);
+  } finally {
+    mediaWorkerCpuSamplePending = false;
   }
 }
 
@@ -2765,7 +2811,11 @@ const HTTP_PORT = (() => {
   return null;
 })();
 const httpPortSource = process.env.HTTP_PORT ? "explicit" : (HTTP_PORT !== null ? "auto" : "disabled");
-const RTC_PORT_RANGE = resolveActiveRtcPortRange(loadRuntimeConfig() || {});
+const { range: RTC_PORT_RANGE, sharedPort: WEBRTC_SHARED_PORT } = (() => {
+  const config = loadRuntimeConfig() || {};
+  const range = resolveActiveRtcPortRange(config);
+  return { range, sharedPort: normalizeWebRtcSharedPort(config.webRtcSharedPort) };
+})();
 
 // Tally is transient and scoped to the active production.
 const tallyState = createTallyStateStore();
@@ -2813,8 +2863,16 @@ function emitCompanionTallyEvent(productionId, payload) {
 // === GET ===
 app.get("/users", requireAdmin, (req, res) => {
   const defaults = resolveDefaultClientSettings((loadRuntimeConfig() || {}).defaultClientSettings);
+  const productionIdsByUser = new Map();
+  if (areMultipleProductionsEnabled()) {
+    for (const { production_id, user_id } of getAllProductionMemberships()) {
+      if (!productionIdsByUser.has(user_id)) productionIdsByUser.set(user_id, []);
+      productionIdsByUser.get(user_id).push(production_id);
+    }
+  }
   res.json(getAllUsers().map(user => ({
     ...user,
+    targetProductionIds: productionIdsByUser.get(user.id) || [],
     allowTargetRearrange: canUserRearrangeTargets(user, defaults),
     allowTargetAddRemove: canUserAddRemoveTargets(user, defaults),
   })));
@@ -3035,16 +3093,19 @@ app.get('/api/v1/client/targets/available', (req, res) => {
   res.json(getAvailableProductionTargets(editor.userId, editor.productionId));
 });
 
+function changeProductionTargetSelection(productionId, userId, { action, targetType, targetId }) {
+  if (!['add', 'remove'].includes(action) || !['user', 'conference', 'feed'].includes(targetType)
+    || !Number.isSafeInteger(targetId) || targetId < 1) throw new Error('Invalid target change');
+  editProductionTarget(productionId, userId, targetType, targetId, action);
+  notifyTargetChange(userId);
+  if (targetType === 'conference') notifyConferenceMembersChanged(targetId);
+}
+
 app.put('/api/v1/client/targets/selection', (req, res) => {
   const editor = clientTargetEditor(req, res, req.body?.productionId);
   if (!editor) return;
-  const { action, targetType, targetId } = req.body || {};
-  if (!['add', 'remove'].includes(action) || !['user', 'conference', 'feed'].includes(targetType)
-    || !Number.isSafeInteger(targetId) || targetId < 1) return res.status(400).json({ error: 'Invalid target change' });
   try {
-    editProductionTarget(editor.productionId, editor.userId, targetType, targetId, action);
-    notifyTargetChange(editor.userId);
-    if (targetType === 'conference') notifyConferenceMembersChanged(targetId);
+    changeProductionTargetSelection(editor.productionId, editor.userId, req.body || {});
     res.json({ ok: true });
   } catch (error) { res.status(400).json({ error: error.message || 'Could not edit targets' }); }
 });
@@ -3104,6 +3165,52 @@ app.get("/guest/targets", (req, res) => {
     console.error("Guest targets error:", err);
     res.status(500).json({ error: err.message || "Failed to load guest targets" });
   }
+});
+
+function updateTargetColor(productionId, userId, { targetType, targetId, color }) {
+  setProductionTargetColor(productionId, userId, targetType, targetId, color);
+  notifyTargetColorsChanged(productionId, userId, { targetType, targetId, color });
+}
+
+function notifyTargetColorsChanged(productionId, userId, changes) {
+  const change = { colorOnly: true, productionId, ...changes };
+  for (const peer of peers.values()) {
+    const profileId = peer.kind === 'guest' ? peer.guestProfileUserId : peer.userId;
+    if (isOperatorPeer(peer) && Number(profileId) === Number(userId) && Number(peer.productionId) === productionId) {
+      peer.socket.emit('user-targets-updated', change);
+    }
+  }
+}
+
+function saveTargetColor(res, productionId, userId, body) {
+  try {
+    updateTargetColor(productionId, userId, body || {});
+    remotePanels.publish(userId);
+    res.sendStatus(204);
+  } catch (error) {
+    res.status(error.statusCode || 400).json({ error: error.message || 'Could not change target color' });
+  }
+}
+
+app.put('/api/v1/client/targets/color', (req, res) => {
+  const session = getBrowserSession(req)?.session;
+  if (session?.kind !== 'user') return res.status(401).json({ error: 'User login required' });
+  const userId = Number(session.userId);
+  const user = getUserById(userId);
+  if (!user || user.is_superadmin || user.is_guest_profile) {
+    return res.status(403).json({ error: 'User cannot change target colors' });
+  }
+  const requestedProductionId = req.body?.productionId;
+  let productionId;
+  try {
+    productionId = normalizeActiveProductionId(requestedProductionId, userId);
+  } catch (error) {
+    return res.status(403).json({ error: error.message });
+  }
+  if (requestedProductionId != null && Number(requestedProductionId) !== productionId) {
+    return res.status(409).json({ error: 'The selected production changed' });
+  }
+  return saveTargetColor(res, productionId, userId, req.body);
 });
 
 function buildLoginIdentity(user, kind = "user") {
@@ -3562,10 +3669,17 @@ app.delete("/admin/productions/:productionId/users/:userId", requireProductionMa
   }
 });
 
-function updateMatrixTargets(req, res, productionId, disconnect = false) {
+function updateMatrixTargets(req, res, productionId, { disconnect = false, column = false } = {}) {
   try {
+    const target = req.body?.target ?? null;
+    if (column && target === null) {
+      return res.status(400).json({ error: 'A matrix column target is required' });
+    }
+    if (!column && Object.hasOwn(req.body ?? {}, 'target')) {
+      return res.status(400).json({ error: 'Use the matrix column endpoint to update a target column' });
+    }
     const update = disconnect ? disconnectProductionMatrixTargets : connectProductionMatrixTargets;
-    const result = update(productionId, req.body?.userId ?? null);
+    const result = update(productionId, column ? null : req.body?.userId ?? null, target);
     for (const userId of result.userIds) notifyTargetChange(userId);
     for (const conferenceId of result.conferenceIds) notifyConferenceMembersChanged(conferenceId);
     if (result.conferenceIds.length) broadcastRuntimeUserStates(disconnect ? 'matrix-targets-disconnected' : 'matrix-targets-connected');
@@ -3575,12 +3689,16 @@ function updateMatrixTargets(req, res, productionId, disconnect = false) {
   }
 }
 
-app.post('/admin/matrix/connect-all', requireAdmin, (req, res) => {
+function updateSingleProductionMatrixTargets(req, res, options) {
   try {
-    updateMatrixTargets(req, res, getSingleProductionMembershipScope());
+    updateMatrixTargets(req, res, getSingleProductionMembershipScope(), options);
   } catch (err) {
     res.status(err.statusCode || 400).json({ error: err.message });
   }
+}
+
+app.post('/admin/matrix/connect-all', requireAdmin, (req, res) => {
+  updateSingleProductionMatrixTargets(req, res);
 });
 
 app.post('/admin/productions/:productionId/targets/connect-all', requireProductionManager, (req, res) => {
@@ -3588,15 +3706,63 @@ app.post('/admin/productions/:productionId/targets/connect-all', requireProducti
 });
 
 app.post('/admin/matrix/disconnect-all', requireAdmin, (req, res) => {
-  try {
-    updateMatrixTargets(req, res, getSingleProductionMembershipScope(), true);
-  } catch (err) {
-    res.status(err.statusCode || 400).json({ error: err.message });
-  }
+  updateSingleProductionMatrixTargets(req, res, { disconnect: true });
 });
 
 app.post('/admin/productions/:productionId/targets/disconnect-all', requireProductionManager, (req, res) => {
-  updateMatrixTargets(req, res, req.productionId, true);
+  updateMatrixTargets(req, res, req.productionId, { disconnect: true });
+});
+
+app.post('/admin/matrix/connect-column', requireAdmin, (req, res) => {
+  updateSingleProductionMatrixTargets(req, res, { column: true });
+});
+
+app.post('/admin/matrix/disconnect-column', requireAdmin, (req, res) => {
+  updateSingleProductionMatrixTargets(req, res, { column: true, disconnect: true });
+});
+
+app.post('/admin/productions/:productionId/targets/connect-column', requireProductionManager, (req, res) => {
+  updateMatrixTargets(req, res, req.productionId, { column: true });
+});
+
+app.post('/admin/productions/:productionId/targets/disconnect-column', requireProductionManager, (req, res) => {
+  updateMatrixTargets(req, res, req.productionId, { column: true, disconnect: true });
+});
+
+app.put('/admin/productions/:productionId/users/:userId/targets/color', requireProductionManager, (req, res) => {
+  return saveTargetColor(res, req.productionId, req.params.userId, req.body);
+});
+
+app.delete('/admin/productions/:productionId/users/:userId/targets/colors', requireProductionManager, (req, res) => {
+  const { productionId } = req;
+  const { userId } = req.params;
+  if (!isUserInProduction(userId, productionId)) {
+    return res.status(404).json({ error: 'User is not a member of this production' });
+  }
+  try {
+    const resetTargets = resetProductionTargetColors(productionId, userId);
+    if (resetTargets.length) {
+      notifyTargetColorsChanged(productionId, userId, {
+        changes: resetTargets.map(target => ({ ...target, color: null })),
+      });
+      remotePanels.publish(userId);
+    }
+    return res.sendStatus(204);
+  } catch (error) {
+    return res.status(error.statusCode || 500).json({ error: error.message || 'Could not reset target colors' });
+  }
+});
+
+app.get('/admin/productions/:productionId/users/:userId/targets', requireProductionManager, (req, res) => {
+  const { productionId } = req;
+  const { userId } = req.params;
+  if (!isUserInProduction(userId, productionId)) {
+    return res.status(404).json({ error: 'User is not a member of this production' });
+  }
+  res.json({
+    targets: getProductionTargets(userId, productionId),
+    available: getAvailableProductionTargets(userId, productionId),
+  });
 });
 
 app.post("/admin/productions/:productionId/users/:userId/targets", requireProductionManager, (req, res) => {
@@ -4117,6 +4283,7 @@ function buildAdminStatusSnapshot() {
       name: feed.name,
       online,
       connectionType: online ? (isBridge ? "bridge" : "browser") : null,
+      ...describeFeedRtp(peer, now),
       configuredAsBridge: Boolean(feed.bridge_enabled),
       bridgePortStatus: buildBridgePortStatus(feed, "feed", now),
       bridgeName: bridge?.name || (isBridge ? peer.bridgeId : null),
@@ -4208,10 +4375,30 @@ function buildAdminStatusSnapshot() {
   };
 }
 
-app.get("/admin/status", requireAdmin, (req, res) => {
+app.get("/admin/status", requireAdmin, async (req, res) => {
+  await sampleBridgeFeedRtp();
   res.setHeader("Cache-Control", "no-store");
-  res.json(buildAdminStatusSnapshot());
+  res.json({ ...buildAdminStatusSnapshot(), mediaWorkerCpuPercent });
 });
+
+let pendingFeedRtpSample = null;
+function sampleBridgeFeedRtp() {
+  if (pendingFeedRtpSample) return pendingFeedRtpSample;
+  const now = Date.now();
+  const producers = [...bridgeControlSessions.values()]
+    .filter(session => session.kind === "feed")
+    .flatMap(session => [...session.peer.producers.values()]);
+  pendingFeedRtpSample = Promise.all(producers.map(producer => sampleFeedProducer(producer, now)))
+    .then(changes => {
+      if (changes.some(Boolean)) scheduleAdminStatusBroadcast("feed-rtp-updated");
+    })
+    .finally(() => { pendingFeedRtpSample = null; });
+  return pendingFeedRtpSample;
+}
+
+setInterval(() => {
+  if (adminStatusStreams.size) void sampleBridgeFeedRtp();
+}, 3000).unref();
 
 async function forceStopUserTransmission(userId) {
   const found = findUserPeerByUserId(userId);
@@ -4309,6 +4496,7 @@ app.get("/admin/status/events", requireAdmin, (req, res) => {
     reason: "initial",
     snapshot: buildAdminStatusSnapshot(),
   });
+  writeAdminStatusEvent(stream, "media-worker-cpu", mediaWorkerCpuPercent);
 
   stream.heartbeat = setInterval(() => {
     const session = getAdminSessionByToken(stream.token)?.session;
@@ -4485,7 +4673,7 @@ app.put("/admin/settings/web-access", requireAdmin, (req, res) => {
 app.get("/admin/settings/media-network", requireAdmin, async (req, res) => {
   const config = loadRuntimeConfig() || {};
   const saved = resolveSavedMediaNetworkConfig(config);
-  const active = resolveTransportAnnouncedAddress();
+  const active = resolveWebRtcMediaRoute();
   const environmentOverride = active.source === "env";
   const restartRequired = environmentOverride
     ? false
@@ -4516,24 +4704,28 @@ app.get("/admin/settings/media-network", requireAdmin, async (req, res) => {
   });
 });
 
-app.get("/admin/settings/rtc-ports", requireAdmin, (req, res) => {
-  const config = loadRuntimeConfig() || {};
-  const saved = resolveSavedRtcPortRange(config);
+function describeRtcPortSettings(saved, sharedPort) {
   const environmentOverride = RTC_PORT_RANGE.source === "env";
-
-  res.json({
+  return {
     rtcPortStart: saved.start,
     rtcPortCount: saved.count,
     rtcPortEnd: saved.end,
+    webRtcSharedPort: sharedPort,
     activeRtcPortStart: RTC_PORT_RANGE.start,
     activeRtcPortCount: RTC_PORT_RANGE.count,
     activeRtcPortEnd: RTC_PORT_RANGE.end,
-    restartRequired: environmentOverride
-      ? false
-      : saved.start !== RTC_PORT_RANGE.start || saved.count !== RTC_PORT_RANGE.count,
+    activeWebRtcSharedPort: WEBRTC_SHARED_PORT,
+    restartRequired: sharedPort !== WEBRTC_SHARED_PORT || (!environmentOverride && (
+      saved.start !== RTC_PORT_RANGE.start || saved.count !== RTC_PORT_RANGE.count
+    )),
     environmentOverride,
     configPath: getConfigPath(),
-  });
+  };
+}
+
+app.get("/admin/settings/rtc-ports", requireAdmin, (req, res) => {
+  const config = loadRuntimeConfig() || {};
+  res.json(describeRtcPortSettings(resolveSavedRtcPortRange(config), config.webRtcSharedPort ?? null));
 });
 
 app.get("/admin/settings/guest-login", requireAdmin, (req, res) => {
@@ -4630,7 +4822,7 @@ app.put("/admin/settings/media-network", requireAdmin, (req, res) => {
 
   try {
     const configPath = saveRuntimeConfig(updatedConfig);
-    const active = resolveTransportAnnouncedAddress();
+    const active = resolveWebRtcMediaRoute();
     const environmentOverride = active.source === "env";
     return res.json({
       mediaNetworkMode: nextMode,
@@ -4654,35 +4846,33 @@ app.put("/admin/settings/media-network", requireAdmin, (req, res) => {
 });
 
 app.put("/admin/settings/rtc-ports", requireAdmin, (req, res) => {
-  const nextRange = normalizeRtcPortRange(req.body?.rtcPortStart, req.body?.rtcPortCount);
+  const currentConfig = loadRuntimeConfig() || {};
+  const savedRange = resolveSavedRtcPortRange(currentConfig);
+  const { rtcPortStart = savedRange.start, rtcPortCount = savedRange.count } = req.body || {};
+  const nextRange = normalizeRtcPortRange(rtcPortStart, rtcPortCount);
   if (nextRange.error) {
     return res.status(400).json({ error: nextRange.error });
   }
 
-  const currentConfig = loadRuntimeConfig() || {};
+  let sharedPort;
+  try {
+    const value = Object.prototype.hasOwnProperty.call(req.body || {}, "webRtcSharedPort")
+      ? req.body.webRtcSharedPort
+      : currentConfig.webRtcSharedPort;
+    sharedPort = normalizeWebRtcSharedPort(value);
+  } catch (err) {
+    return res.status(400).json({ error: err.message });
+  }
   const updatedConfig = {
     ...currentConfig,
     rtcPortStart: nextRange.start,
     rtcPortCount: nextRange.count,
+    webRtcSharedPort: sharedPort,
   };
 
   try {
-    const configPath = saveRuntimeConfig(updatedConfig);
-    const environmentOverride = RTC_PORT_RANGE.source === "env";
-    return res.json({
-      rtcPortStart: nextRange.start,
-      rtcPortCount: nextRange.count,
-      rtcPortEnd: nextRange.end,
-      activeRtcPortStart: RTC_PORT_RANGE.start,
-      activeRtcPortCount: RTC_PORT_RANGE.count,
-      activeRtcPortEnd: RTC_PORT_RANGE.end,
-      restartRequired: !environmentOverride && (
-        nextRange.start !== RTC_PORT_RANGE.start ||
-        nextRange.count !== RTC_PORT_RANGE.count
-      ),
-      environmentOverride,
-      configPath,
-    });
+    saveRuntimeConfig(updatedConfig);
+    return res.json(describeRtcPortSettings(nextRange, sharedPort));
   } catch (err) {
     console.error("Error saving RTC port setting:", err);
     return res.status(500).json({ error: "Failed to save RTC port setting" });
@@ -4722,6 +4912,12 @@ app.put("/admin/settings/default-client", requireAdmin, (req, res) => {
     const settings = normalizeConfiguredDefaultClientSettings(req.body, { strict: true });
     const applyToAll = normalizeApplyToAll(req.body?.applyToAll, settings);
     const currentConfig = loadRuntimeConfig() || {};
+    const currentAppearance = currentConfig.defaultClientSettings?.targetAppearance;
+    if (settings.targetAppearance === undefined && currentAppearance !== undefined) {
+      settings.targetAppearance = normalizeConfiguredDefaultClientSettings({
+        targetAppearance: currentAppearance,
+      }).targetAppearance;
+    }
     const updatedConfig = {
       ...currentConfig,
       defaultClientSettings: settings,
@@ -4765,6 +4961,27 @@ app.put("/admin/settings/default-client", requireAdmin, (req, res) => {
   }
 });
 
+app.put("/admin/settings/target-appearance", requireAdmin, (req, res) => {
+  try {
+    const patch = req.body;
+    if (!patch || typeof patch !== "object" || Array.isArray(patch)) {
+      return res.status(400).json({ error: "Invalid target appearance settings." });
+    }
+    const config = loadRuntimeConfig() || {};
+    const current = resolveDefaultClientSettings(config.defaultClientSettings).targetAppearance;
+    const { targetAppearance } = normalizeConfiguredDefaultClientSettings({
+      targetAppearance: { ...current, ...patch },
+    }, { strict: true });
+    saveRuntimeConfig({
+      ...config,
+      defaultClientSettings: { ...config.defaultClientSettings, targetAppearance },
+    });
+    return res.json({ targetAppearance });
+  } catch (err) {
+    return res.status(400).json({ error: err.message || "Invalid target appearance settings" });
+  }
+});
+
 app.put("/admin/settings/multiple-productions", requireAdmin, (req, res) => {
   if (typeof req.body?.enabled !== "boolean") {
     return res.status(400).json({ error: "enabled must be boolean" });
@@ -4772,6 +4989,7 @@ app.put("/admin/settings/multiple-productions", requireAdmin, (req, res) => {
   const enabled = req.body?.enabled === true;
   try {
     const currentConfig = loadRuntimeConfig() || {};
+    if (!enabled) ensureSingleProductionCatalog();
     const configPath = saveRuntimeConfig({
       ...currentConfig,
       multipleProductions: enabled,
@@ -4808,7 +5026,7 @@ function buildConfigBackupBundle() {
     format: "talktome-config",
     version: 1,
     exportedAt: new Date().toISOString(),
-    serverConfig: loadRuntimeConfig() || {},
+    serverConfig: { webRtcSharedPort: null, ...(loadRuntimeConfig() || {}) },
     database: exportDatabaseSnapshot(),
   };
 }
@@ -4927,6 +5145,14 @@ app.post("/admin/config/import", requireAdmin, (req, res) => {
         nextConfig.rtcPortCount = importedRtcRange.count;
       }
 
+      if (Object.prototype.hasOwnProperty.call(bundle.serverConfig, "webRtcSharedPort")) {
+        try {
+          nextConfig.webRtcSharedPort = normalizeWebRtcSharedPort(bundle.serverConfig.webRtcSharedPort);
+        } catch (err) {
+          return res.status(400).json({ error: err.message });
+        }
+      }
+
       if (bundle.serverConfig.guestLogin && typeof bundle.serverConfig.guestLogin === "object") {
         const importedGuestProfileId = Number(bundle.serverConfig.guestLogin.profileUserId);
         nextConfig.guestLogin = {
@@ -4974,6 +5200,7 @@ app.post("/admin/config/import", requireAdmin, (req, res) => {
         nextConfig.guestLogin.profileUserId = fallbackGuestProfile.id;
       }
     }
+    if (!areMultipleProductionsEnabled(nextConfig)) ensureSingleProductionCatalog();
     saveRuntimeConfig(nextConfig);
     syncFeedVideoPermissions();
     automaticConfigBackup.settingsChanged({
@@ -5736,7 +5963,9 @@ app.post(
       peer.plainSendTransport = transport;
       transport.observer.on("close", () => {
         if (peer.plainSendTransport === transport) peer.plainSendTransport = null;
+        if (peer.kind === "feed") scheduleAdminStatusBroadcast("feed-rtp-transport-closed");
       });
+      if (peer.kind === "feed") scheduleAdminStatusBroadcast("feed-rtp-transport-created");
       res.json({
         id: transport.id,
         ip: mediaAddress,
@@ -5793,7 +6022,9 @@ app.post('/api/v1/bridge/sessions/:sessionId/video-send-transport',
       transport.appData.ssrc = (0x56494400 + Number(session.feedId)) >>> 0 || 1;
       transport.observer.on('close', () => {
         if (req.bridgePeer.plainVideoSendTransport === transport) req.bridgePeer.plainVideoSendTransport = null;
+        scheduleAdminStatusBroadcast("feed-rtp-transport-closed");
       });
+      scheduleAdminStatusBroadcast("feed-rtp-transport-created");
       res.json({ id: transport.id, ip, port: transport.tuple.localPort,
         payloadType: 102, ssrc: transport.appData.ssrc, cname: `talktome-bridge-feed-${session.feedId}` });
     } catch (error) {
@@ -5833,11 +6064,17 @@ app.post('/api/v1/bridge/sessions/:sessionId/video-producer',
       producer.observer.on('close', () => {
         peer.producers.delete(producer.id);
         emitFeedVideoClosed(producer, session.id);
+        scheduleAdminStatusBroadcast("feed-video-closed");
       });
       producer.observer.on('resume', () => {
+        producer.__startedAt = Date.now();
+        scheduleAdminStatusBroadcast("feed-video-resumed");
         announceProducerToRecipients({ producerId: producer.id, appData: producer.appData, speakerSocketId: session.id });
       });
-      producer.observer.on('pause', () => emitFeedVideoClosed(producer, session.id));
+      producer.observer.on('pause', () => {
+        emitFeedVideoClosed(producer, session.id);
+        scheduleAdminStatusBroadcast("feed-video-paused");
+      });
       res.json({ id: producer.id });
     } catch (error) {
       producer?.close();
@@ -7046,65 +7283,6 @@ function getStartupHosts() {
   return Array.from(new Set(getLocalIPv4Addresses()));
 }
 
-function encodeDnsName(name) {
-  const labels = name.split(".").filter(Boolean);
-  const parts = [];
-
-  for (const label of labels) {
-    const buf = Buffer.from(label, "utf8");
-    const len = Buffer.alloc(1);
-    len[0] = buf.length;
-    parts.push(len, buf);
-  }
-
-  parts.push(Buffer.from([0x00]));
-  return Buffer.concat(parts);
-}
-
-function decodeDnsName(buffer, offset, depth = 0) {
-  if (depth > 10 || offset >= buffer.length) {
-    return null;
-  }
-
-  const labels = [];
-  let idx = offset;
-
-  while (idx < buffer.length) {
-    const len = buffer[idx];
-
-    if (len === 0) {
-      idx += 1;
-      return { name: labels.join("."), nextOffset: idx };
-    }
-
-    if ((len & 0xc0) === 0xc0) {
-      if (idx + 1 >= buffer.length) {
-        return null;
-      }
-
-      const pointer = ((len & 0x3f) << 8) | buffer[idx + 1];
-      const result = decodeDnsName(buffer, pointer, depth + 1);
-      if (!result) {
-        return null;
-      }
-
-      const pointerLabels = result.name ? result.name.split(".") : [];
-      const combined = labels.concat(pointerLabels.filter(Boolean));
-      return { name: combined.join("."), nextOffset: idx + 2 };
-    }
-
-    const end = idx + 1 + len;
-    if (end > buffer.length) {
-      return null;
-    }
-
-    labels.push(buffer.toString("utf8", idx + 1, end));
-    idx = end;
-  }
-
-  return null;
-}
-
 function startMdnsResponder(hostname) {
   const mediaRoute = resolveTransportAnnouncedAddress();
   const addresses = selectMdnsAddresses(mediaRoute, getLocalIPv4Addresses());
@@ -7122,9 +7300,7 @@ function createMdnsResponder(hostname, multicastInterface) {
     resolveTransportAnnouncedAddress(), getLocalIPv4Addresses()
   );
   const socket = dgram.createSocket({ type: "udp4", reuseAddr: true });
-  const CLASS_IN = 0x0001;
-  const TYPE_A = 0x0001;
-  const TYPE_ANY = 0x00ff;
+  let lastMulticast;
 
   socket.on("error", (err) => {
     console.warn(`[mDNS] ${err.message}`);
@@ -7136,118 +7312,29 @@ function createMdnsResponder(hostname, multicastInterface) {
   });
 
   socket.on("message", (message, rinfo) => {
-    if (message.length < 12) {
-      return;
-    }
+    const sentAt = performance.now();
+    const reply = buildMdnsReply(message, rinfo.port, questionName, getAdvertisedAddresses, sentAt, lastMulticast);
+    if (!reply) return;
 
-    const flags = message.readUInt16BE(2);
-    const isQuery = (flags & 0x8000) === 0;
-    if (!isQuery) {
-      return;
-    }
-
-    const qdCount = message.readUInt16BE(4);
-    if (!qdCount) {
-      return;
-    }
-
-    let offset = 12;
-    for (let i = 0; i < qdCount; i += 1) {
-      const decoded = decodeDnsName(message, offset);
-      if (!decoded) {
-        return;
+    const targetPort = reply.unicast ? rinfo.port : MDNS_PORT;
+    const targetAddress = reply.unicast ? rinfo.address : "224.0.0.251";
+    socket.send(reply.packet, targetPort, targetAddress, (err) => {
+      if (err) {
+        console.warn(`[mDNS] Failed to send response: ${err.message}`);
+      } else if (!reply.unicast) {
+        lastMulticast = { addressSet: reply.addressSet, sentAt };
       }
-
-      const { name, nextOffset } = decoded;
-      offset = nextOffset;
-
-      if (offset + 4 > message.length) {
-        return;
-      }
-
-      const type = message.readUInt16BE(offset);
-      offset += 2;
-      const qclass = message.readUInt16BE(offset);
-      offset += 2;
-
-      const normalizedName = name.toLowerCase().replace(/\.$/, "");
-      if (normalizedName !== questionName) {
-        continue;
-      }
-
-      if (type !== TYPE_A && type !== TYPE_ANY) {
-        continue;
-      }
-
-      const addresses = getAdvertisedAddresses();
-      if (!addresses.length) {
-        return;
-      }
-
-      const wantsUnicast = (qclass & 0x8000) !== 0;
-      const nameBuf = encodeDnsName(questionName);
-
-      const header = Buffer.alloc(12);
-      header.writeUInt16BE(0x0000, 0); // ID must be 0 for mDNS
-      header.writeUInt16BE(0x8400, 2); // standard response, authoritative
-      header.writeUInt16BE(1, 4); // one question echoed back
-      header.writeUInt16BE(addresses.length, 6); // number of answers
-      header.writeUInt16BE(0, 8); // no NS records
-      header.writeUInt16BE(0, 10); // no additional records
-
-      const question = Buffer.alloc(nameBuf.length + 4);
-      nameBuf.copy(question);
-      question.writeUInt16BE(type, nameBuf.length);
-      question.writeUInt16BE(qclass & 0x7fff, nameBuf.length + 2);
-
-      const answers = [];
-      for (const address of addresses) {
-        const octets = address.split(".").map((part) => Number(part));
-        if (octets.length !== 4 || octets.some((num) => Number.isNaN(num))) {
-          continue;
-        }
-
-        const data = Buffer.from(octets);
-        const answer = Buffer.alloc(nameBuf.length + 10 + data.length);
-        nameBuf.copy(answer);
-        let idx = nameBuf.length;
-        answer.writeUInt16BE(TYPE_A, idx);
-        idx += 2;
-        answer.writeUInt16BE(CLASS_IN | 0x8000, idx); // cache flush bit + IN
-        idx += 2;
-        answer.writeUInt32BE(120, idx); // TTL 120 seconds
-        idx += 4;
-        answer.writeUInt16BE(data.length, idx);
-        idx += 2;
-        data.copy(answer, idx);
-        answers.push(answer);
-      }
-
-      if (!answers.length) {
-        return;
-      }
-
-      const response = Buffer.concat([header, question, ...answers]);
-      const targetPort = wantsUnicast ? rinfo.port : 5353;
-      const targetAddress = wantsUnicast ? rinfo.address : "224.0.0.251";
-
-      socket.send(response, targetPort, targetAddress, (err) => {
-        if (err) {
-          console.warn(`[mDNS] Failed to send response: ${err.message}`);
-        }
-      });
-
-      break;
-    }
+    });
   });
 
-  socket.bind({ address: "0.0.0.0", port: 5353, exclusive: false }, () => {
+  socket.bind({ address: "0.0.0.0", port: MDNS_PORT, exclusive: false }, () => {
     try {
       socket.addMembership("224.0.0.251", multicastInterface);
       if (multicastInterface) socket.setMulticastInterface(multicastInterface);
     } catch (err) {
       console.warn(`[mDNS] Unable to join multicast group: ${err.message}`);
     }
+    socket.setTTL(255);
     socket.setMulticastTTL(255);
     socket.setMulticastLoopback(true);
     console.log(`[mDNS] Advertising ${questionName} on ${getAdvertisedAddresses().join(", ")}`);
@@ -7293,7 +7380,7 @@ if (HTTP_PORT !== null) {
   });
 }
 
-let worker, router;
+let worker, router, webRtcServer, sharedWebRtcMediaRoute;
 const peers = new Map();
 const GATEWAY_OPUS_PAYLOAD_TYPE = 100;
 const GATEWAY_OPUS_SSRC = 11111111;
@@ -7844,9 +7931,12 @@ function warnIfDockerAnnouncedIpLooksInternal(announcedIp) {
   if (typeof announcedIp !== "string") return;
   if (!/^172\.(1[6-9]|2\d|3[0-1])\./.test(announcedIp.trim())) return;
 
+  const ports = WEBRTC_SHARED_PORT === null
+    ? `${RTC_PORT_RANGE.start}-${RTC_PORT_RANGE.end}`
+    : `${WEBRTC_SHARED_PORT}/udp and ${WEBRTC_SHARED_PORT}/tcp`;
   console.warn(
     `[TRANSPORT][WARN] Auto-detected announced IP ${announcedIp} looks like a Docker-internal bridge address. ` +
-    `WebRTC media will usually fail from outside the container. Set PUBLIC_IP to the host/LAN IP and publish RTC ports ${RTC_PORT_RANGE.start}-${RTC_PORT_RANGE.end}, ` +
+    `WebRTC media will usually fail from outside the container. Set PUBLIC_IP to the host/LAN IP and publish WebRTC ports ${ports}, ` +
     `or use --network host on Linux.`
   );
 }
@@ -7874,7 +7964,20 @@ const mediaReadyPromise = (async () => {
     throw err;
   }
   console.log("[INIT] Worker created with PID:", worker.pid);
-  console.log(`[INIT] RTC ports: ${RTC_PORT_RANGE.start}-${RTC_PORT_RANGE.end}`);
+  if (WEBRTC_SHARED_PORT !== null) {
+    const mediaRoute = resolveTransportAnnouncedAddress();
+    try {
+      if (mediaRoute.error) throw new Error(mediaRoute.error);
+      const listenInfos = buildWebRtcListenInfos({ mediaRoute })
+        .map((info) => ({ ...info, port: WEBRTC_SHARED_PORT }));
+      webRtcServer = await worker.createWebRtcServer({ listenInfos });
+      sharedWebRtcMediaRoute = mediaRoute;
+    } catch (err) {
+      throw new Error(`Could not start shared WebRTC listener on port ${WEBRTC_SHARED_PORT} (UDP/TCP): ${err.message}`, { cause: err });
+    }
+    console.log(`[INIT] Shared WebRTC port: ${WEBRTC_SHARED_PORT} (UDP/TCP)`);
+  }
+  console.log(`[INIT] ${webRtcServer ? "Plain RTP" : "RTC"} ports: ${RTC_PORT_RANGE.start}-${RTC_PORT_RANGE.end}`);
   console.log(
     CLIENT_ICE_CONFIG.iceServers.length > 0
       ? `[INIT] Browser ICE: ${CLIENT_ICE_CONFIG.iceServers.length} configured server(s), policy ${CLIENT_ICE_CONFIG.iceTransportPolicy}`
@@ -7893,6 +7996,8 @@ const mediaReadyPromise = (async () => {
     ],
   });
   console.log("[INIT] Router created");
+  void sampleMediaWorkerCpu();
+  setInterval(sampleMediaWorkerCpu, 5000).unref();
 })();
 
 function getUserList() {
@@ -8167,6 +8272,7 @@ const remotePanels = require('./remotePanelControl').installRemotePanelControl({
   },
   mergeUserTargetAudioStates, getUserPanelSettings, updateUserPanelSettings,
   getResolvedUserAudioSettings, updateUserAudioSettings, updateProductionTargetOrder, notifyTargetChange,
+  getAvailableProductionTargets, changeProductionTargetSelection, updateTargetColor,
   targetAudioChanged(userId) {
     updateCompanionUserState(userId, { targetAudioStates: getUserTargetAudioStates(userId) }, { reason: 'remote-panel-audio' });
   },
@@ -8870,7 +8976,7 @@ io.on("connection", (socket) => {
       if (!router) {
         return callback({ error: "Media router is not ready, try again" });
       }
-      const mediaRoute = resolveTransportAnnouncedAddress();
+      const mediaRoute = resolveWebRtcMediaRoute();
       if (mediaRoute.error || !mediaRoute.announcedAddress) {
         console.error("[TRANSPORT] No usable announced IP:", mediaRoute.error || "unknown media network error");
         return callback({ error: mediaRoute.error || "No usable announced IP available" });
@@ -8885,7 +8991,7 @@ io.on("connection", (socket) => {
       warnIfDockerAnnouncedIpLooksInternal(mediaRoute.announcedAddress);
 
       const transport = await router.createWebRtcTransport({
-        listenInfos: buildWebRtcListenInfos({ mediaRoute, env: process.env }),
+        ...(webRtcServer ? { webRtcServer } : { listenInfos: buildWebRtcListenInfos({ mediaRoute }) }),
         enableUdp: true,
         enableTcp: true,
         preferUdp: true,
@@ -8924,7 +9030,7 @@ io.on("connection", (socket) => {
       if (!router) {
         return callback({ error: "Media router is not ready, try again" });
       }
-      const mediaRoute = resolveTransportAnnouncedAddress();
+      const mediaRoute = resolveWebRtcMediaRoute();
       if (mediaRoute.error || !mediaRoute.announcedAddress) {
         console.error("[TRANSPORT] No usable announced IP:", mediaRoute.error || "unknown media network error");
         return callback({ error: mediaRoute.error || "No usable announced IP available" });
@@ -8939,7 +9045,7 @@ io.on("connection", (socket) => {
       warnIfDockerAnnouncedIpLooksInternal(mediaRoute.announcedAddress);
 
       const transport = await router.createWebRtcTransport({
-        listenInfos: buildWebRtcListenInfos({ mediaRoute, env: process.env }),
+        ...(webRtcServer ? { webRtcServer } : { listenInfos: buildWebRtcListenInfos({ mediaRoute }) }),
         enableUdp: true,
         enableTcp: true,
         preferUdp: true,
@@ -9683,7 +9789,7 @@ function logWebServerReady() {
     ? process.env.PUBLIC_IP.trim()
     : "";
   const runningInContainer = isRunningInContainer();
-  const mediaRoute = resolveTransportAnnouncedAddress();
+  const mediaRoute = resolveWebRtcMediaRoute();
   console.log(`${WEB_PROTOCOL.toUpperCase()} Server running on port ${HTTPS_PORT}`);
   if (startupHosts.length > 0) {
     console.log("📍 Access via:");
@@ -9755,6 +9861,7 @@ function logWebServerReady() {
 }
 
 function startWebServer() {
+  if (!areMultipleProductionsEnabled()) ensureSingleProductionCatalog();
   server.listen(HTTPS_PORT, logWebServerReady);
 }
 

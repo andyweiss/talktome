@@ -7,6 +7,7 @@ import {
   talkTargetIdentity,
   type TalkTarget,
 } from '../protocol';
+import { targetColorForeground } from '../protocol/clientDefaults';
 import { session, useSessionStore } from '../session/store';
 import { incomingHighlightsTarget } from '../talk/replyTarget';
 import { HoldToTalk } from './HoldToTalk';
@@ -24,6 +25,7 @@ import {
   targetAvatarBackground,
 } from './icons';
 import { FeedVideoPlayer } from './FeedVideoPlayer';
+import { IncomingLevelMeter } from './IncomingLevelMeter';
 import { colors } from './theme';
 import { useKeyboardActivity } from '../keyboard/activity';
 import { conferenceSpeakingLabel, targetActivity } from './targetActivity';
@@ -84,8 +86,10 @@ export function TargetRow({
   );
   const leftHanded = useSessionStore((state) => state.leftHanded);
   const tapToLock = useSessionStore((state) => state.tapToLock);
+  const targetAppearance = useSessionStore((state) => state.targetAppearance);
   const feedStopped = useSessionStore((state) => state.stoppedFeedKeys.includes(key));
   const feedOnline = useSessionStore((state) => state.activeFeedKeys.includes(key));
+  const showIncomingLevels = useSessionStore((state) => state.operatorAudio.showIncomingLevels);
   const canTalk = session.canTalkTo(target);
   // Web `#targets-list .talk-btn` always paints the walkie, including offline
   // users. Feeds and listen-only conferences have no talk button.
@@ -100,6 +104,18 @@ export function TargetRow({
 
   const speaking = receiving;
   const muted = preference.muted || radioSuppressed;
+  const outgoing = talking || keyboardHeld;
+  const override = target.color && targetAppearance?.colors[target.color];
+  const paletteColor = override ?? target.color;
+  const keepBackground = Boolean(paletteColor) && targetAppearance?.keepBackgroundWhileTalking === true;
+  const customColor = paletteColor && (keepBackground || (!speaking && !outgoing)) && !adjustingVolume
+    ? dimmed ? { backgroundColor: `${paletteColor}80`, opacity: 0.8 } : { backgroundColor: paletteColor }
+    : null;
+  const talkHighlight = outgoing
+    ? keepBackground ? styles.rowTalkingBorder : styles.rowTalking
+    : speaking && (keepBackground ? styles.rowSpeakingBorder : styles.rowSpeaking);
+  const foreground = customColor && override && !dimmed ? targetColorForeground(override) : undefined;
+  const customTextStyle = foreground ? { color: foreground } : null;
 
   const meta =
     target.type === 'feed'
@@ -166,15 +182,16 @@ export function TargetRow({
   const identity = (
     <View style={styles.identity} pointerEvents="none">
       <View style={[styles.nameRow, dense && styles.nameRowDense]}>
-        {hardwarePtt ? <PttButtonIcon size={dense ? 12 : 14} /> : null}
-        {locked ? <LockIcon color={colors.text} size={dense ? 12 : 14} /> : null}
+        {hardwarePtt ? <PttButtonIcon color={foreground} size={dense ? 12 : 14} /> : null}
+        {locked ? <LockIcon color={foreground ?? colors.text} size={dense ? 12 : 14} /> : null}
         <Text
           style={[
             styles.label,
             compactLabel && styles.labelCompact,
             dense && styles.labelDense,
             largerControls && styles.labelLarge,
-            dimmed && styles.dimText,
+            dimmed && !customColor && styles.dimText,
+            customTextStyle,
           ]}
           numberOfLines={1}
           adjustsFontSizeToFit
@@ -182,9 +199,9 @@ export function TargetRow({
         >
           {target.label}
         </Text>
-        {dense && showCompactStatus ? <Text style={styles.metaDense} numberOfLines={1}>{meta}</Text> : null}
+        {dense && showCompactStatus ? <Text style={[styles.metaDense, customTextStyle]} numberOfLines={1}>{meta}</Text> : null}
       </View>
-      {!dense ? <Text style={styles.meta} numberOfLines={1}>{meta}</Text> : null}
+      {!dense ? <Text style={[styles.meta, customTextStyle]} numberOfLines={1}>{meta}</Text> : null}
     </View>
   );
 
@@ -217,7 +234,7 @@ export function TargetRow({
     true,
   );
 
-  const edgeIconColor = talking || keyboardHeld ? colors.talking : dimmed ? 'rgba(255,255,255,0.28)' : colors.text;
+  const edgeIconColor = foreground ?? (outgoing && !keepBackground ? colors.talking : dimmed ? 'rgba(255,255,255,0.28)' : colors.text);
   const talkSlotStyle = [styles.talkControl, edgeTalkAffordance && styles.edgeTalk];
 
   const talkControl = target.type === 'feed' ? (
@@ -230,9 +247,9 @@ export function TargetRow({
       style={[...talkSlotStyle, styles.feedButton, dense && styles.feedButtonDense, dimmed && styles.controlOffline]}
     >
       {feedStopped ? (
-        <PlayIcon color={feedOnline ? colors.text : WEB_AVATAR.offlineGlyph} size={dense ? 14 : 18} />
+        <PlayIcon color={foreground ?? (feedOnline ? colors.text : WEB_AVATAR.offlineGlyph)} size={dense ? 14 : 18} />
       ) : (
-        <StopIcon color={colors.text} size={dense ? 12 : 14} />
+        <StopIcon color={foreground ?? colors.text} size={dense ? 12 : 14} />
       )}
     </Pressable>
   ) : dense ? null : showTalkIcon ? (
@@ -251,14 +268,14 @@ export function TargetRow({
     tight && styles.rowCompact,
     dense && styles.rowDense,
     dimmed && styles.rowOffline,
-    (talking || keyboardHeld) && styles.rowTalking,
-    speaking && !talking && !keyboardHeld && styles.rowSpeaking,
+    customColor,
+    talkHighlight,
     adjustingVolume && styles.rowAdjusting,
     height != null ? { height, minHeight: height, flex: 1, paddingVertical: dense ? 1 : tight ? 4 : 8 } : null,
   ];
 
   return (
-    <View nativeID={`operator-card:${key}`} collapsable={false} focusable={!canTalk} style={[otherVolumeAdjusting && { opacity: 0.3 }, videoExpanded ? [styles.videoCard, speaking && styles.rowSpeaking, dimmed && styles.rowOffline,
+    <View nativeID={`operator-card:${key}`} collapsable={false} focusable={!canTalk} style={[otherVolumeAdjusting && { opacity: 0.3 }, videoExpanded ? [styles.videoCard, dimmed && styles.rowOffline, customColor, talkHighlight,
       height != null && { height: height + videoHeight }] : height != null ? { height } : undefined]}>
       {canToggleVideo ? <Pressable
         accessibilityRole="button" accessibilityLabel={`${videoExpanded ? 'Hide' : 'Show'} video, ${target.label}`}
@@ -269,6 +286,7 @@ export function TargetRow({
         stopped={feedStopped} height={Math.max(0, videoHeight - 2)} /></View> : null}
     <View pointerEvents={canToggleVideo ? "box-none" : "auto"} style={[rowStyle, videoExpanded && { flex: 0, borderWidth: 0, borderRadius: 0, backgroundColor: 'transparent', opacity: 1 }]}>
       {avatar}
+      {showIncomingLevels ? <IncomingLevelMeter targetKey={key} label={target.label} /> : null}
       {talkZone}
       <View
         pointerEvents={canToggleVideo ? "box-none" : "auto"}
@@ -348,14 +366,10 @@ const styles = StyleSheet.create({
   conferenceCompactIcon: { width: 16, height: 16, borderRadius: 8, alignItems: 'center', justifyContent: 'center' },
   conferenceCompactIconLarge: { width: 22, height: 22, borderRadius: 11 },
   feedButtonDense: { minHeight: 0, minWidth: 32, width: 32 },
-  rowTalking: {
-    backgroundColor: 'rgba(139,92,246,0.12)',
-    borderColor: 'rgba(139,92,246,0.8)',
-  },
-  rowSpeaking: {
-    backgroundColor: 'rgba(34,197,94,0.12)',
-    borderColor: 'rgba(34,197,94,0.8)',
-  },
+  rowTalking: { backgroundColor: 'rgba(139,92,246,0.12)', borderColor: 'rgba(139,92,246,0.8)' },
+  rowSpeaking: { backgroundColor: 'rgba(34,197,94,0.12)', borderColor: 'rgba(34,197,94,0.8)' },
+  rowTalkingBorder: { borderColor: 'rgba(139,92,246,0.8)' },
+  rowSpeakingBorder: { borderColor: 'rgba(34,197,94,0.8)' },
   rowOffline: {
     opacity: 0.6,
     borderColor: 'rgba(148,163,184,0.25)',

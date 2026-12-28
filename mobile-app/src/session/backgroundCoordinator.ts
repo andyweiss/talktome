@@ -12,6 +12,8 @@ import {
   startBackgroundKeepalive,
   stopBackgroundKeepalive,
   stopTargetAnnouncement,
+  subscribeHeadsetMute,
+  syncHeadsetMute,
 } from '../audio/session';
 import { createTargetAnnouncements } from '../audio/targetAnnouncements';
 import {
@@ -105,7 +107,17 @@ import { nextTalkableTarget, selectionFromTalkTarget, stepPttSelection, talkable
 import { isCrosscallHardwareEvent, isRugGearChannelEvent } from '../hardware/intents';
 import { cameraTallyLabel, clampVolume, talkTargetIdentity, type TalkTarget } from '../protocol';
 import { sessionPresence, presenceNotification } from './presence';
-import { publishSessionPresence, subscribeAppTerminating, subscribeDisconnectShortcut, subscribeTalkShortcut } from './presenceNative';
+import {
+  finishLiveActivityTalkAction,
+  publishSessionPresence,
+  subscribeAppTerminating,
+  subscribeDisconnectShortcut,
+  subscribeLiveActivityTalkAction,
+  subscribeTalkShortcut,
+  subscribeTargetShortcut,
+} from './presenceNative';
+import { liveActivityTargetCandidates, resolveLiveActivityTargets, type LiveActivityAction } from './liveActivityTargets';
+import { incomingHighlightsTarget } from '../talk/replyTarget';
 import { shouldDisconnectForAppStateChange } from './presenceShutdown';
 import { mainButtonStorageKey } from './mainButton';
 import { buildWatchRemoteSnapshot } from '../watch/snapshot';
@@ -136,6 +148,10 @@ export class BackgroundCoordinator {
   private usbAudioRouteActive = false;
   private usbAccessoryConnected = false;
   private pairingTimer: ReturnType<typeof setTimeout> | null = null;
+  private liveActivityActionScope = '';
+  private liveActivityActionSerial = 0;
+  private liveActivityActionPrefix = Date.now().toString(36);
+  private liveActivityTalk = Promise.resolve();
 
   private readonly watchTalk = new WatchTalkControl({
     resolve: command => this.resolveWatchTarget(command),
@@ -476,6 +492,12 @@ export class BackgroundCoordinator {
     subscribeDisconnectShortcut(() => {
       void this.c.disconnect();
     });
+    if (Platform.OS === 'ios') {
+      subscribeTargetShortcut(({ id }) => this.queueLiveActivityTalk(id));
+      subscribeLiveActivityTalkAction(({ targetActionId, requestId }) => {
+        this.queueLiveActivityTalk(targetActionId, requestId);
+      });
+    }
     subscribeAppTerminating(() => {
       if (useSessionStore.getState().operatorReady) {
         void this.c.disconnect();
@@ -519,6 +541,7 @@ export class BackgroundCoordinator {
     subscribeAudioRoutes((snapshot) => {
       this.c.mediaCoordinator.publishAudioDevices(snapshot);
       void this.followUsbAudioRoute(snapshot);
+      if (Platform.OS === 'ios') this.syncHeadsetTalkState();
     });
     this.unsubscribeTallyLed?.();
     this.unsubscribeTallyLed = useSessionStore.subscribe((state, previous) => {
@@ -526,6 +549,16 @@ export class BackgroundCoordinator {
         this.syncTallyLed();
       }
     });
+    if (Platform.OS === 'ios') {
+      useSessionStore.subscribe((state, previous) => {
+        if (state.operatorReady !== previous.operatorReady || state.talking !== previous.talking) {
+          this.syncHeadsetTalkState();
+        }
+      });
+      subscribeHeadsetMute((muted) => {
+        void this.applyHeadsetMute(muted).catch(() => {});
+      });
+    }
     subscribeWatchRemote({
       onTalkStart: (command) => {
         void this.watchTalk.handle(command, 'start');
@@ -554,6 +587,22 @@ export class BackgroundCoordinator {
       fgsAvailable: foregroundServiceAvailable(),
       audioSessionAvailable: audioSessionAvailable(),
     });
+  }
+
+  private syncHeadsetTalkState(): void {
+    const { operatorReady, talking } = useSessionStore.getState();
+    void syncHeadsetMute(operatorReady, !talking).catch(() => {});
+  }
+
+  private async applyHeadsetMute(muted: boolean): Promise<void> {
+    const { operatorReady, talking, audioRoutes } = useSessionStore.getState();
+    try {
+      if (!operatorReady || !audioRoutes.some(route => route.selected && route.kind === 'bluetooth')) return;
+      if (muted) await this.c.talk.unlockTalk();
+      else if (!talking) await this.c.talk.lockAirPodsTarget();
+    } finally {
+      this.syncHeadsetTalkState();
+    }
   }
 
   publishBleState(state: BleConnectionState): void {
@@ -1159,10 +1208,75 @@ export class BackgroundCoordinator {
   }
 
   syncPresence(): void {
-    const snapshot = this.currentPresence();
-    publishSessionPresence(snapshot);
+    void this.publishPresence();
     publishWatchRemote(this.watchRemoteSnapshot());
     void this.syncForegroundService();
+  }
+
+  private publishPresence(confirmLiveActivity = false): Promise<void> {
+    const state = useSessionStore.getState();
+    const replyTarget = this.c.talk.resolvedMainButton().target;
+    return publishSessionPresence(
+      this.currentPresence(),
+      this.liveActivityTargets().map(({ action }) => action),
+      state.leftHanded,
+      replyTarget != null && state.incoming.addressedNow.some(entry => incomingHighlightsTarget(entry, replyTarget)),
+      confirmLiveActivity,
+    );
+  }
+
+  private queueLiveActivityTalk(targetActionId?: string, requestId?: string): void {
+    this.liveActivityTalk = this.liveActivityTalk.then(async () => {
+      try {
+        if (targetActionId === undefined) {
+          await this.c.talk.toggleCurrentTalk();
+          return;
+        }
+        const entry = this.liveActivityTargets().find(({ action }) => action.id === targetActionId);
+        if (!entry?.action.enabled) return;
+        if (entry.action.locked) await this.c.talk.unlockRemote(entry.target);
+        else await this.c.talk.lockRemote(entry.target);
+      } finally {
+        if (requestId) {
+          try {
+            await this.publishPresence(true);
+          } finally {
+            await finishLiveActivityTalkAction(requestId);
+          }
+        }
+      }
+    }).catch(() => {});
+  }
+
+  private liveActivityTargets(): { target: TalkTarget; action: LiveActivityAction }[] {
+    const state = useSessionStore.getState();
+    const scope = mainButtonStorageKey(state.activeProfileId, state.productionId);
+    const keys = state.liveActivityTargetSelections[scope] ?? [];
+    const selfId = state.identity?.kind === 'user' ? state.identity.id : null;
+    const targets = Platform.OS === 'ios' && state.operatorReady
+      ? resolveLiveActivityTargets(keys, liveActivityTargetCandidates(state.targets, selfId))
+      : [];
+    const targetKeys = targets.map(talkTargetIdentity);
+    const actionScope = JSON.stringify([scope, this.c.lastSocketId, targetKeys]);
+    // A cached Live Activity button cannot be redirected after a session or selection changes.
+    if (this.liveActivityActionScope !== actionScope) {
+      this.liveActivityActionScope = actionScope;
+      this.liveActivityActionSerial++;
+    }
+    return targets.map((target, index) => {
+      const locked = state.lockedTargetKeys.includes(targetKeys[index]!);
+      return {
+        target,
+        action: {
+          id: `${this.liveActivityActionPrefix}-${this.liveActivityActionSerial}-${index}`,
+          label: target.label,
+          talking: state.talkingTargetKeys.includes(targetKeys[index]!),
+          receiving: state.incoming.addressedNow.some(entry => incomingHighlightsTarget(entry, target)),
+          locked,
+          enabled: locked || this.c.talk.canTalkTo(target),
+        },
+      };
+    });
   }
 
   private watchRemoteSnapshot() {
@@ -1322,6 +1436,9 @@ export class BackgroundCoordinator {
       return;
     }
     const ok = await reactivateForOutgoingTalkCapture();
+    if (!ok && Platform.OS === 'ios') {
+      throw new Error('The microphone is unavailable.');
+    }
     if (ok) {
       useSessionStore.setState({
         audioSessionActive: true,

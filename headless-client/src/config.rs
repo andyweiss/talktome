@@ -2,6 +2,8 @@
 //! overrides (`TALKTOME_<SECTION>_<KEY>`).
 
 use std::collections::BTreeMap;
+use std::fs::File;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use anyhow::{anyhow, bail, Context, Result};
@@ -10,6 +12,7 @@ use serde_json::Value;
 
 pub const DEFAULT_CONFIG_DIR: &str = "/etc/talktome-headless";
 pub const ENV_PREFIX: &str = "TALKTOME_";
+const MAX_CONFIG_FILE_BYTES: usize = 2 * 1024 * 1024;
 /// Placeholder used for secrets in API output; sending it back keeps the
 /// stored value.
 pub const REDACTED: &str = "********";
@@ -841,7 +844,7 @@ pub fn parse_document(path: &Path, text: &str) -> Result<Value> {
         .and_then(|e| e.to_str())
         .map(|e| e.to_ascii_lowercase())
         .unwrap_or_default();
-    match extension.as_str() {
+    let document = match extension.as_str() {
         "json" => serde_json::from_str(text)
             .with_context(|| format!("invalid JSON in {}", path.display())),
         "toml" => {
@@ -853,7 +856,9 @@ pub fn parse_document(path: &Path, text: &str) -> Result<Value> {
             "unsupported configuration extension {other:?} for {} (use .json or .toml)",
             path.display()
         ),
-    }
+    }?;
+    validate_document_structure(&document)?;
+    Ok(document)
 }
 
 /// Applies `TALKTOME_<SECTION>_<KEY>` overrides onto a JSON document.
@@ -937,9 +942,7 @@ fn parse_env_value(raw: &str) -> Value {
 
 /// Loads, merges and validates the configuration for a file path.
 pub fn load_from_path(path: &Path) -> Result<LoadedConfig> {
-    let text = std::fs::read_to_string(path)
-        .with_context(|| format!("cannot read configuration {}", path.display()))?;
-    let mut doc = parse_document(path, &text)?;
+    let mut doc = read_document(path)?;
     apply_env_overrides(&mut doc, std::env::vars());
     let mut config = from_document(doc)?;
     if config.instance == "default" || config.instance.is_empty() {
@@ -987,8 +990,32 @@ fn apply_network_preset(doc: &mut Value) {
 }
 
 pub fn from_document(mut doc: Value) -> Result<Config> {
+    validate_document_structure(&doc)?;
     migrate_document(&mut doc);
     serde_json::from_value(doc).map_err(|e| anyhow!("invalid configuration: {e}"))
+}
+
+/// Apply the JSON parser's nesting limit to documents from other entry points
+/// before walking or converting them.
+pub fn validate_document_structure(doc: &Value) -> Result<()> {
+    if !doc.is_object() {
+        bail!("configuration must be a JSON object");
+    }
+    fn check_depth(value: &Value, remaining: usize) -> Result<()> {
+        let children: &mut dyn Iterator<Item = &Value> = match value {
+            Value::Object(map) => &mut map.values(),
+            Value::Array(items) => &mut items.iter(),
+            _ => return Ok(()),
+        };
+        if remaining == 0 {
+            bail!("configuration is nested too deeply");
+        }
+        for child in children {
+            check_depth(child, remaining - 1)?;
+        }
+        Ok(())
+    }
+    check_depth(doc, 128)
 }
 
 /// Serializes a configuration document in the format implied by `path`.
@@ -1001,8 +1028,7 @@ pub fn render_document(path: &Path, doc: &Value) -> Result<String> {
     match extension.as_str() {
         "json" => Ok(format!("{}\n", serde_json::to_string_pretty(doc)?)),
         "toml" => {
-            let value: toml::Value =
-                serde_json::from_value(doc.clone()).context("converting configuration to TOML")?;
+            let value = toml::Value::try_from(doc).context("converting configuration to TOML")?;
             toml::to_string_pretty(&value).context("serializing TOML")
         }
         other => bail!("unsupported configuration extension {other:?} (use .json or .toml)"),
@@ -1113,9 +1139,11 @@ fn config_io_error(op: &str, path: &Path, error: std::io::Error) -> anyhow::Erro
 /// Writes the document atomically (temp file + rename), keeping the file mode
 /// restrictive because it contains credentials.
 pub fn write_document(path: &Path, doc: &Value) -> Result<()> {
+    validate_document_structure(doc)?;
     let mut doc = doc.clone();
     strip_nulls(&mut doc);
     let text = render_document(path, &doc)?;
+    validate_file_size(path, text.len())?;
     let tmp = path.with_extension(format!(
         "{}.tmp",
         path.extension().and_then(|e| e.to_str()).unwrap_or("cfg")
@@ -1156,9 +1184,28 @@ pub fn update_values(path: &Path, values: &[(&str, &str, Value)]) -> Result<()> 
 /// Reads the raw configuration document currently stored in `path` (without
 /// environment overrides).
 pub fn read_document(path: &Path) -> Result<Value> {
-    let text = std::fs::read_to_string(path)
+    let mut bytes = Vec::new();
+    File::open(path)
+        .and_then(|file| {
+            file.take((MAX_CONFIG_FILE_BYTES + 1) as u64)
+                .read_to_end(&mut bytes)
+        })
         .with_context(|| format!("cannot read configuration {}", path.display()))?;
-    parse_document(path, &text)
+    validate_file_size(path, bytes.len())?;
+    let text = std::str::from_utf8(&bytes)
+        .with_context(|| format!("configuration {} is not valid UTF-8", path.display()))?;
+    parse_document(path, text)
+}
+
+fn validate_file_size(path: &Path, bytes: usize) -> Result<()> {
+    if bytes > MAX_CONFIG_FILE_BYTES {
+        bail!(
+            "configuration {} exceeds the {} byte limit",
+            path.display(),
+            MAX_CONFIG_FILE_BYTES
+        );
+    }
+    Ok(())
 }
 
 impl Config {
@@ -1689,6 +1736,30 @@ mod tests {
     }
 
     #[test]
+    fn configuration_files_enforce_the_size_limit() {
+        let dir = tempfile::tempdir().unwrap();
+        let document = minimal_json();
+        for filename in ["cam.toml", "cam.json"] {
+            let path = dir.path().join(filename);
+            let mut at_limit = render_document(&path, &document).unwrap().into_bytes();
+            at_limit.resize(MAX_CONFIG_FILE_BYTES, b' ');
+            std::fs::write(&path, &at_limit).unwrap();
+            assert_eq!(read_document(&path).unwrap(), document);
+
+            let mut oversized = document.clone();
+            oversized["instance"] = Value::String("a".repeat(MAX_CONFIG_FILE_BYTES));
+            let error = write_document(&path, &oversized).unwrap_err();
+            assert!(error.to_string().contains("byte limit"));
+            assert_eq!(std::fs::read(&path).unwrap(), at_limit);
+
+            at_limit.push(b' ');
+            std::fs::write(&path, at_limit).unwrap();
+            let error = load_from_path(&path).unwrap_err();
+            assert!(error.to_string().contains("byte limit"));
+        }
+    }
+
+    #[test]
     fn web_defaults_and_validation() {
         let mut config = from_document(minimal_json()).unwrap();
         assert!(config.web.enabled);
@@ -1696,10 +1767,12 @@ mod tests {
         assert_eq!(config.web.port, 8080);
         assert!(config.web.password.is_empty());
         config.validate().unwrap();
+        // Deliberately weak fixtures. The test requires these values to be rejected.
         for password in ["", " \t", "admin", " admin "] {
             assert!(validate_web_password(password).is_err());
         }
-        config.web.password = "custom-passphrase".into();
+        use rand::distr::{Alphanumeric, SampleString};
+        config.web.password = Alphanumeric.sample_string(&mut rand::rng(), 32);
         validate_web_password(&config.web.password).unwrap();
         assert_eq!(config.redacted().web.password, REDACTED);
         config.web.port = 0;

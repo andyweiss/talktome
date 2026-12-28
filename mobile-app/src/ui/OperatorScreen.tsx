@@ -19,7 +19,6 @@ import { mainButtonStorageKey, resolveMainButton } from '../session/mainButton';
 import { radioReceiveTarget } from '../session/radioMode';
 import { ONBOARD_DEVICE_ID } from '../hardware/events';
 import { session, useSessionStore } from '../session/store';
-import { slideToLockHint } from '../talk/slideToLock';
 import { ConferenceMembersModal } from './ConferenceMembersModal';
 import { AudioRouteButton, AudioRouteMenu } from './AudioRouteButton';
 import { ConnectionStatusBadge } from './ConnectionStatusBadge';
@@ -33,11 +32,13 @@ import {
   isShortLandscapeScreen,
   isTabletOperatorScreen,
   operatorLayout,
+  operatorViewport,
   shouldOfferHeaderCollapse,
 } from './layers';
 import { openSessionSheet, useSessionSheetOpen } from './sessionSheetState';
 import { feedVideoHeight, feedVideoLayers } from './feedVideoLayout';
 import { TargetRow } from './TargetRow';
+import { useIncomingLevelMeters } from './IncomingLevelMeter';
 import { VolumeAdjustmentHUD } from './VolumeAdjustmentHUD';
 import { VolumeOverlay } from './VolumeOverlay';
 import { colors } from './theme';
@@ -65,8 +66,7 @@ export function OperatorScreen() {
   const store = useSessionStore();
   const window = useWindowDimensions();
   const [measured, setMeasured] = useState({ width: 0, height: 0 });
-  const width = measured.width || window.width;
-  const height = measured.height || window.height;
+  const { width, height } = operatorViewport(window, measured);
   const { density, topBar } = useOperatorPreferences();
   const smallScreen = isCompactOperatorScreen(width, height);
   const shortLandscape = isShortLandscapeScreen(width, height);
@@ -115,6 +115,11 @@ export function OperatorScreen() {
   const visibleVideoKeys = grid.flatMap(row => row.targets)
     .filter(target => target.type === 'feed' && expandedVideos.has(talkTargetIdentity(target)))
     .map(talkTargetIdentity).sort().join(',');
+  const showIncomingLevels = store.operatorAudio.showIncomingLevels;
+  const visibleMeterKeys = showIncomingLevels
+    ? grid.flatMap(row => row.targets).map(talkTargetIdentity).sort().join(',') : '';
+  useIncomingLevelMeters(visibleMeterKeys, showIncomingLevels && store.operatorReady,
+    `${store.activeProfileId}:${store.productionId}`);
 
   useEffect(() => {
     const update = () => session.mediaCoordinator.setVisibleFeedVideos(
@@ -364,9 +369,6 @@ export function OperatorScreen() {
             {mainButton.label}
           </Text>
         </View>
-        {mainTarget && !compact ? (
-          <Text style={styles.replyHint}>{slideToLockHint(store.leftHanded)}</Text>
-        ) : null}
       </View>
     </HoldToTalk>
   );
@@ -874,10 +876,5 @@ const styles = StyleSheet.create({
   },
   replyMuted: {
     color: 'rgba(255,255,255,0.5)',
-  },
-  replyHint: {
-    color: colors.muted,
-    fontSize: 11,
-    textAlign: 'center',
   },
 });

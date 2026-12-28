@@ -9,6 +9,7 @@
     <title>Talktome Admin</title>
     <link rel="icon" type="image/png" href="/images/talktome-icon.png" />
     <link rel="stylesheet" href="/login.css" />
+    <link rel="stylesheet" href="/targetColorPicker.css" />
     <link rel="stylesheet" href="/targetPicker.css" />
     <style>
       :root {
@@ -95,6 +96,7 @@
         font-weight: 650;
         line-height: 1.25;
       }
+      .admin-action-dialog button.admin-action-dialog__close,
       .user-audio-settings-dialog button.user-audio-settings-dialog__close,
       button.image-lightbox__close {
         display: grid;
@@ -1135,10 +1137,28 @@
       }
 
       .default-client-setting-field > label,
+      .default-client-settings-form .target-appearance-button,
       .default-client-setting-toggle > span:first-child {
         color: var(--text);
         font-size: 0.9rem;
         font-weight: 600;
+      }
+
+      .default-client-settings-form .target-appearance-button {
+        grid-template-columns: minmax(0, 1fr) auto;
+        inline-size: 100%;
+        text-align: start;
+      }
+
+      .default-client-settings-form .target-appearance-button:hover {
+        border-color: rgba(59, 130, 246, 0.58);
+        background: rgba(37, 99, 235, 0.18);
+      }
+
+      @media (pointer: coarse) {
+        .default-client-settings-form .target-appearance-button {
+          min-block-size: 44px;
+        }
       }
 
       .default-client-setting-toggle {
@@ -1407,7 +1427,8 @@
         min-width: 0;
       }
 
-      .config-panel button:not(.media-network-qr-button),
+      .config-panel button:not(.media-network-qr-button, .target-appearance-button),
+      .admin-action-dialog__close,
       .admin-action-dialog__actions button,
       .user-audio-settings-dialog__close,
       .image-lightbox__close {
@@ -1421,7 +1442,8 @@
         box-shadow: none;
       }
 
-      .config-panel button:not(.media-network-qr-button):hover,
+      .config-panel button:not(.media-network-qr-button, .target-appearance-button):hover,
+      .admin-action-dialog__close:hover,
       .admin-action-dialog__actions button:hover,
       .user-audio-settings-dialog__close:hover,
       .image-lightbox__close:hover {
@@ -1505,11 +1527,64 @@
         white-space: normal;
       }
 
-      .rtc-port-form input {
+      .rtc-port-form .rtc-port-mode {
+        position: relative;
+        grid-column: 1 / -1;
+      }
+
+      .rtc-port-mode > label {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 1rem;
+        cursor: pointer;
+      }
+
+      @media (pointer: coarse) {
+        .rtc-port-mode > label {
+          min-block-size: 3rem;
+        }
+      }
+
+      .rtc-port-tooltip {
+        position: absolute;
+        inset-block-end: 100%;
+        inset-inline-end: 0;
+        z-index: 2;
+        max-inline-size: min(22rem, 100%);
+        padding: 0.55rem 0.75rem;
+        border: 1px solid var(--border);
+        border-radius: 8px;
+        background: var(--card-bg);
+        color: var(--text);
+        font-size: 0.85rem;
+        visibility: hidden;
+      }
+
+      .rtc-port-mode:not([data-tip-dismissed]):has(input:focus-visible) .rtc-port-tooltip {
+        visibility: visible;
+      }
+
+      @media (hover: hover) {
+        .rtc-port-mode:not([data-tip-dismissed]):hover .rtc-port-tooltip {
+          visibility: visible;
+        }
+      }
+
+      .rtc-port-form .rtc-shared-port-field {
+        grid-column: 1 / -1;
+      }
+
+      .rtc-shared-port-field input {
+        max-width: 12rem;
+      }
+
+      .rtc-port-form input[type="number"] {
         width: 100%;
       }
 
-      .rtc-port-form button {
+      .rtc-port-form button[type="submit"] {
+        grid-column: -2 / -1;
         justify-self: end;
       }
 
@@ -1793,6 +1868,10 @@
         align-items: center;
         justify-content: center;
         padding: 1.5rem;
+      }
+
+      .admin-action-dialog,
+      .target-color-dialog--admin::backdrop {
         background: rgba(11, 17, 32, 0.82);
         backdrop-filter: blur(6px);
       }
@@ -1806,6 +1885,24 @@
         border-radius: 16px;
         background: rgba(19, 26, 42, 0.99);
         box-shadow: 0 28px 64px rgba(0, 0, 0, 0.45);
+      }
+
+      .target-color-dialog--admin {
+        overflow: visible;
+      }
+
+      .target-color-dialog--admin .admin-action-dialog__panel {
+        max-width: 100%;
+        max-height: calc(100dvh - 2rem);
+        overflow: auto;
+        overscroll-behavior: contain;
+      }
+
+      .admin-action-dialog__header {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 1rem;
       }
 
       .admin-action-dialog__title,
@@ -2149,8 +2246,8 @@
 
       .production-layout--single #production-detail > .production-detail-header,
       .production-layout--single .production-members-panel,
-      .production-layout--single .production-order-row,
-      .production-layout--single #production-order-list {
+      .production-layout--single:not(.production-layout--scoped-admin) .production-order-row,
+      .production-layout--single:not(.production-layout--scoped-admin) #production-order-list {
         display: none;
       }
 
@@ -2343,7 +2440,8 @@
         margin-top: 0.35rem;
       }
 
-      .entity-detail-item :is(.nested, .nested-block) > .inline-controls {
+      .entity-detail-item :is(.nested, .nested-block) > .inline-controls,
+      .entity-detail-item .user-target-controls > .field-group {
         align-items: center;
         margin-top: 0.55rem;
       }
@@ -2353,6 +2451,10 @@
         min-height: 2.2rem;
         padding-top: 0.3rem;
         padding-bottom: 0.3rem;
+      }
+
+      .user-target-actions > .user-target-reset-colors {
+        margin-inline-start: auto;
       }
 
       .entity-detail-item[hidden] {
@@ -2818,8 +2920,12 @@
       }
 
       .target-matrix thead th.target-matrix__target-column {
-        height: 6.25rem;
+        height: 7.9rem;
         vertical-align: bottom;
+      }
+
+      .target-matrix__target-column .matrix-connect {
+        margin-block-start: 0.25rem;
       }
 
       .target-matrix__target-column .target-matrix__column-label {
@@ -2998,7 +3104,7 @@
 
       .status-summary {
         display: grid;
-        grid-template-columns: repeat(auto-fit, minmax(8.5rem, 1fr));
+        grid-template-columns: repeat(7, minmax(0, 1fr));
         margin-bottom: 0.8rem;
         border-top: 1px solid var(--border);
         border-bottom: 1px solid var(--border);
@@ -3006,7 +3112,7 @@
 
       .status-summary__item {
         min-width: 0;
-        padding: 0.45rem 1rem;
+        padding: 0.45rem clamp(0.55rem, 1.2vw, 1rem);
         border-right: 1px solid var(--border);
       }
 
@@ -3033,6 +3139,24 @@
         display: inline-flex;
         align-items: center;
         gap: 0.5rem;
+      }
+
+      .status-cpu-gauge {
+        --gauge-fill: 0deg;
+        display: flex;
+        width: fit-content;
+        font-variant-numeric: tabular-nums;
+        white-space: nowrap;
+      }
+
+      .status-cpu-gauge::before {
+        flex: none;
+        width: 1.35rem;
+        height: 1.35rem;
+        border-radius: 50%;
+        background: conic-gradient(from 225deg, #60a5fa var(--gauge-fill), var(--border) 0 270deg, transparent 0);
+        mask-image: radial-gradient(farthest-side, transparent calc(100% - 0.17rem), #000 calc(100% - 0.13rem));
+        content: '';
       }
 
       .status-group + .status-group {
@@ -3202,6 +3326,12 @@
       .status-col--loss { width: 4%; }
       .status-col--connected { width: 7.5%; }
       .status-col--last-seen { width: 7%; }
+      .status-table--feeds .status-col--client { width: 11%; }
+      .status-table--feeds .status-col--output { width: 6%; }
+      .status-table--feeds .status-col--version { width: 6%; }
+      .status-table--feeds .status-col--media-ports { width: 12%; }
+      .status-feed-media-direction { color: var(--muted); }
+      .status-feed-rtp-warning .status-indicator { white-space: normal; }
 
       .status-table--with-production .status-col--status { width: 14%; }
       .status-table--with-production .status-col--name { width: 9.5%; }
@@ -3455,7 +3585,14 @@
           justify-content: stretch;
         }
 
-        .rtc-port-form,
+        .rtc-port-form {
+          grid-template-columns: minmax(0, 1fr) auto;
+        }
+
+        #rtc-port-start-field {
+          grid-column: 1 / -1;
+        }
+
         .guest-login-form {
           grid-template-columns: 1fr;
         }
@@ -3617,6 +3754,8 @@
         .status-table--with-production td:nth-child(12)::before { content: 'Connected'; }
         .status-table--with-production td:nth-child(13)::before { content: 'Last seen'; }
 
+        .status-table--feeds .status-feed-media-ports::before { content: 'Media ports'; }
+
         .status-table--with-production .status-production-spacer {
           display: none;
         }
@@ -3631,18 +3770,18 @@
         }
 
         .status-summary {
-          grid-template-columns: repeat(3, minmax(0, 1fr));
+          grid-template-columns: repeat(4, minmax(0, 1fr));
         }
 
         .status-summary__item {
           padding: 0.45rem 0.55rem;
         }
 
-        .status-summary__item:nth-child(3n) {
+        .status-summary__item:nth-child(4n) {
           border-right: 0;
         }
 
-        .status-summary__item:nth-child(-n + 3) {
+        .status-summary__item:nth-child(-n + 4) {
           border-bottom: 1px solid var(--border);
         }
 
@@ -3827,6 +3966,10 @@
           width: 100%;
         }
 
+        #user-list .nested-block > .user-target-actions button {
+          grid-column: auto;
+        }
+
         #matrix-section > .card-header,
         #matrix-section > .card-header .card-header__actions {
           width: 100%;
@@ -3903,13 +4046,18 @@
         }
 
         .status-summary__item,
-        .status-summary__item:nth-child(3n) {
+        .status-summary__item:nth-child(4n) {
           border-right: 1px solid var(--border);
           border-bottom: 1px solid var(--border);
         }
 
-        .status-summary__item:nth-child(2n) {
+        .status-summary__item:nth-child(2n):not(.status-summary__item--cpu),
+        .status-summary__item:last-child {
           border-right: 0;
+        }
+
+        .status-summary__item--cpu {
+          grid-column: 1;
         }
 
         .status-summary__item:nth-last-child(-n + 2) {
@@ -4070,6 +4218,15 @@
               <span class="status-summary__label">Guests</span>
               <span id="status-summary-guests" class="status-summary__value">-</span>
             </div>
+            <div class="status-summary__item status-summary__item--cpu">
+              <label class="status-summary__label" for="status-worker-cpu-meter">Media CPU</label>
+              <span id="status-worker-cpu-unit" class="visually-hidden">mediasoup worker, percent of one logical core</span>
+              <meter id="status-worker-cpu-meter" class="visually-hidden" min="0" max="100" value="0" aria-describedby="status-worker-cpu-unit" hidden></meter>
+              <span id="status-worker-cpu-unavailable" class="visually-hidden">CPU measurement unavailable</span>
+              <span id="status-worker-cpu-gauge" class="status-summary__server-state status-cpu-gauge" title="mediasoup worker CPU · % of one logical core" aria-hidden="true">
+                <span id="status-worker-cpu-value" class="status-summary__value">—</span>
+              </span>
+            </div>
             <div class="status-summary__item">
               <span class="status-summary__label">Server uptime</span>
               <span class="status-summary__server-state">
@@ -4161,6 +4318,7 @@
                   <col class="status-col--loss">
                   <col class="status-col--connected">
                   <col class="status-col--last-seen">
+                  <col class="status-col--media-ports">
                 </colgroup>
                 <thead>
                   <tr>
@@ -4177,10 +4335,11 @@
                     <th title="Browser: WebRTC audio packet loss. Bridge: input RTP packet loss to the server.">Loss</th>
                     <th>Connected</th>
                     <th>Last seen</th>
+                    <th scope="col" title="Server-side ports for incoming audio and video">Media ports</th>
                   </tr>
                 </thead>
                 <tbody id="status-feeds-body">
-                  <tr><td colspan="8" class="status-empty">No feeds configured.</td></tr>
+                  <tr><td colspan="13" class="status-empty">No feeds configured.</td></tr>
                 </tbody>
               </table>
             </div>
@@ -4491,8 +4650,8 @@
               </div>
 
               <div class="production-order-row matrix-subheading--secondary">
-                <h3 class="matrix-subheading">Button order</h3>
-                <select id="production-order-user" aria-label="Select member for button order"></select>
+                <h3 class="matrix-subheading">Target buttons</h3>
+                <select id="production-order-user" aria-label="Select member for target buttons"></select>
               </div>
               <ul id="production-order-list" class="production-order-list"></ul>
             </div>
@@ -4569,23 +4728,40 @@
             </section>
 
             <section class="config-panel" aria-labelledby="config-rtc-ports-heading">
-              <h3 id="config-rtc-ports-heading">RTC port range</h3>
+              <h3 id="config-rtc-ports-heading">RTC ports</h3>
 
-              <div class="setting-meta">
-                <div>Active RTC ports: <strong id="rtc-ports-active-range">Loading...</strong></div>
+              <div class="setting-meta" role="status">
+                <div>Active WebRTC ports: <strong id="rtc-ports-active-webrtc">Loading...</strong></div>
+                <div>Active plain RTP range: <strong id="rtc-ports-active-range">Loading...</strong></div>
                 <div id="rtc-ports-restart-hint">Changes require a server restart to take effect.</div>
-                <div id="rtc-ports-override-hint" class="is-hidden">An environment override is active. Saved changes will only apply after restart without `TALKTOME_RTC_PORT_START` or `TALKTOME_RTC_PORT_COUNT` overrides.</div>
+                <div id="rtc-ports-override-hint" class="is-hidden">Environment variables currently override the port range.</div>
               </div>
 
-              <form id="rtc-ports-form" class="rtc-port-form" autocomplete="off">
-                <div class="field-group field-group--stacked">
-                  <label for="rtc-port-start">Start port</label>
-                  <input type="number" id="rtc-port-start" min="1" max="65535" step="1" placeholder="40000" />
+              <form id="rtc-ports-form" class="rtc-port-form" aria-labelledby="config-rtc-ports-heading" autocomplete="off">
+                <div class="rtc-port-mode">
+                  <label for="rtc-shared-port-enabled">
+                    <span>Use a shared WebRTC port</span>
+                    <span class="admin-switch">
+                      <input type="checkbox" id="rtc-shared-port-enabled" role="switch" aria-controls="rtc-shared-port-field" aria-describedby="rtc-port-tooltip" />
+                      <span class="admin-switch__track" aria-hidden="true"></span>
+                    </span>
+                  </label>
+                  <div id="rtc-port-tooltip" class="rtc-port-tooltip" role="tooltip">WebRTC clients share one port over UDP and TCP. Bridges keep using the saved UDP range for plain RTP.</div>
+                </div>
+
+                <div id="rtc-shared-port-field" class="field-group field-group--stacked rtc-shared-port-field" hidden>
+                  <label for="rtc-shared-port">Shared WebRTC port</label>
+                  <input type="number" id="rtc-shared-port" name="webRtcSharedPort" min="1" max="65535" step="1" value="40000" disabled />
+                </div>
+
+                <div id="rtc-port-start-field" class="field-group field-group--stacked">
+                  <label for="rtc-port-start" id="rtc-port-start-label">Range start port</label>
+                  <input type="number" id="rtc-port-start" name="rtcPortStart" min="1" max="65535" step="1" placeholder="40000" />
                 </div>
 
                 <div class="field-group field-group--stacked">
-                  <label for="rtc-port-count">Number of ports</label>
-                  <input type="number" id="rtc-port-count" min="1" max="65535" step="1" placeholder="10000" />
+                  <label for="rtc-port-count" id="rtc-port-count-label">Number of ports</label>
+                  <input type="number" id="rtc-port-count" name="rtcPortCount" min="1" max="65535" step="1" placeholder="10000" />
                 </div>
 
                 <button type="submit">Save</button>
@@ -4880,6 +5056,14 @@
                       <span class="admin-switch__track" aria-hidden="true"></span>
                     </span>
                   </div>
+                  <label class="default-client-setting-toggle">
+                    <span>Keep target colors during talk</span>
+                    <span class="admin-switch">
+                      <input type="checkbox" id="default-client-keep-target-background" role="switch" />
+                      <span class="admin-switch__track" aria-hidden="true"></span>
+                    </span>
+                  </label>
+                  <div id="default-client-target-appearance"></div>
                   <div class="default-client-settings-actions"><span id="defaults-auto-save-status" class="auto-save-feedback" role="status" aria-live="polite"></span></div>
                 </div>
               </form>
@@ -4913,7 +5097,10 @@
 
     <div id="admin-action-dialog" class="admin-action-dialog is-hidden" role="dialog" aria-modal="true" aria-labelledby="admin-action-dialog-title" aria-describedby="admin-action-dialog-message">
       <form id="admin-action-dialog-form" class="admin-action-dialog__panel" autocomplete="off">
-        <h2 id="admin-action-dialog-title" class="admin-action-dialog__title">Confirm action</h2>
+        <div class="admin-action-dialog__header">
+          <h2 id="admin-action-dialog-title" class="admin-action-dialog__title">Confirm action</h2>
+          <button type="button" id="admin-action-dialog-close" class="admin-action-dialog__close is-hidden" aria-label="Close">&times;</button>
+        </div>
         <p id="admin-action-dialog-message" class="admin-action-dialog__message"></p>
         <label id="admin-action-dialog-field" class="admin-action-dialog__field is-hidden" for="admin-action-dialog-input">
           <span id="admin-action-dialog-label">Value</span>
@@ -4959,6 +5146,7 @@
     <script src="/bridgeTalkTrigger.js"></script>
     <script src="/targetPicker.js"></script>
     <script src="/adminAutoSave.js"></script>
+    <script src="/targetEditor.js"></script>
     <script src="admin.js"></script>
   </body>
 </html>

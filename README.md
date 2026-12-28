@@ -6,9 +6,9 @@ WebRTC intercom app built with Node.js, mediasoup and Socket.IO.
 
 ## Community
 
-<a href="https://discord.gg/x5Q27F7HK"><img src="public/images/Discord-Logo-Blurple.svg" alt="Join the Talktome Discord community" width="150"></a>
+<a href="https://discord.gg/FWWb9JRz4"><img src="public/images/Discord-Logo-Blurple.svg" alt="Join the Talktome Discord community" width="150"></a>
 
-Join our [Discord server](https://discord.gg/x5Q27F7HK) for discussions, questions,
+Join our [Discord server](https://discord.gg/FWWb9JRz4) for discussions, questions,
 feedback and sharing how you use Talktome.
 
 If talktome helps you, you can support its development with a coffee.
@@ -18,7 +18,7 @@ If talktome helps you, you can support its development with a coffee.
 ## Features
 
 - Browser-based intercom with direct targets, conferences, reply and talk lock.
-- Native mobile apps for [iOS](https://apps.apple.com/app/id6827440765) and [Android APK](https://github.com/thepoison606/talktome/releases/download/v1.6.0/talktome-1.6.0-83-android.apk) (Play Store coming soon).
+- Native mobile apps for [iOS](https://apps.apple.com/app/id6827440765) and [Android](https://play.google.com/store/apps/details?id=com.talktome.mobile) (APK in release section).
 - Admin UI for users, feeds, conferences, target order, network config, RTC port range, backups, Guest login and panel remote control.
 - Program feeds audio/video (NDI, OMT, Webcam)
 - Camera tally and remote control through Bitfocus Companion, HTTP API, module and keyboard shortcuts.
@@ -34,8 +34,12 @@ Choose one way to run the application:
 - **[Docker](https://hub.docker.com/r/thepoison606/talktome)**
 - **Source:** for development
 
-The macOS and Windows releases contain the Talktome server installer and the
-optional Talktome Bridge app.
+On Windows, one setup installs Talktome Server, Talktome Bridge, or both.
+Choose a per-user or system-wide installation for new components. To upgrade,
+quit the selected apps from their tray menus and run the new setup. Existing
+components keep their installation scope and location. On macOS, open the
+`bridge_server` DMG and drag Talktome Server, Talktome Bridge, or both into
+Applications.
 
 ### First Start
 
@@ -93,7 +97,10 @@ docker run -d --restart unless-stopped --name talktome \
   thepoison606/talktome:latest
 ```
 
-Open `https://<HOST-IP>:8443/`. Allow the HTTPS port and the configured RTC port range in your firewall.
+Open `https://<HOST-IP>:8443/`. Allow the HTTPS port and the configured media ports in your firewall.
+With the default [shared WebRTC port](#shared-webrtc-port), publish
+`-p 40000:40000/udp -p 40000:40000/tcp` for WebRTC media. If a Bridge needs
+to reach the container over plain RTP, also publish the remaining ports in its UDP range.
 The web port defaults to 8443 in containers (443 outside containers). It can be
 changed in Admin → Config → Network → Web Access; restart the server and update
 Docker port publishing to match. An explicit `PORT` or `HTTPS_PORT` environment
@@ -149,7 +156,6 @@ with `--node-version` to inspect its runtime without starting services.
 - `server-app/` and `bridge-client/`: native desktop applications.
 - `headless-client/`: Rust intercom panel for Raspberry Pi and other Linux
   boards, shipped as Debian packages.
-- `vendor/`: locally maintained third-party patches.
 
 ## Configuration
 
@@ -194,6 +200,23 @@ Useful environment overrides:
 - `COMPANION_API_KEY`: fixed Companion/API key
 
 Changing media-network, RTC-port, browser ICE or SSO environment settings requires a server restart. Guest login changes apply immediately.
+
+### Shared WebRTC port
+
+In **Admin → Config → Network → RTC ports**, turn on **Use a shared WebRTC port**.
+The port defaults to `40000` and can be edited. For an unattended
+deployment, set `"webRtcSharedPort": 40000` in the server's `config.json`
+(`/data/config.json` in Docker). After restarting, all WebRTC send and receive
+transports use that port over UDP and TCP. Forward both protocols on the same
+port number. Turn off the switch or set the config value to `null` to allocate WebRTC ports
+from the range again.
+
+With the shared port enabled, use **Plain RTP start port** and **Plain RTP port
+count** to set the UDP range for Bridges and other plain RTP clients. If the
+shared port falls within that range, plain RTP transports skip it. Size the
+range for the number of simultaneous plain RTP transports, including separate
+audio and video transports where applicable. Restart the server if the
+addresses of the adapters used by the shared listener change.
 
 ## HTTPS reverse proxy
 
@@ -273,9 +296,17 @@ when an HTTP quota is reached; Socket.IO messages are outside these HTTP limits.
 State is stored in SQLite `app.db`; config, certificates and generated API keys live in the same app data directory.
 
 - macOS: `~/Library/Application Support/talktome`
-- Windows: `%LOCALAPPDATA%\talktome`
+- Windows: `%LOCALAPPDATA%\talktome` for personal data or
+  `%ProgramData%\Talktome Server` for a shared server instance
 - Linux: `$XDG_DATA_HOME/talktome` or `~/.local/share/talktome`
 - Override: `TALKTOME_DATA_DIR=/path/to/data`
+
+Windows setup can copy a stopped server's personal data into the shared
+location. The original is retained. By default, the setup account, local
+administrators and SYSTEM have access to the shared folder. To start the same
+instance from another Windows account, an administrator can grant that account
+Modify access to the shared folder and its contents. Run only one server
+instance against the shared data directory.
 
 Back up this directory before upgrades if you need to preserve accounts and routing.
 

@@ -13,6 +13,7 @@ import type {
   TalkTarget,
 } from '../protocol';
 import { EMPTY_CAMERA_TALLY, type CameraTallyState } from '../protocol';
+import { DEFAULT_TARGET_APPEARANCE, type TargetAppearance } from '../protocol/clientDefaults';
 import { EMPTY_CONFERENCE_LISTEN, type ConferenceListenState } from './conferenceListen';
 import { DEFAULT_OPERATOR_AUDIO, type OperatorAudioSettings } from './operatorAudio';
 import { emptyAudioRouteSnapshot, type AudioRoute } from '../audio/routes';
@@ -33,9 +34,12 @@ export type SessionUiState = {
   lockMultipleTargets: boolean;
   tapToLock: boolean;
   hardwarePttPageRequest: { targetKey: string } | null;
+  targetAppearance: TargetAppearance;
   /** Empty string means Reply. A talk-target identity pins the bottom button. */
   mainButtonTargets: Record<string, string>;
+  airPodsTargets: Record<string, string>;
   watchTargetSelections: WatchTargetSelections;
+  liveActivityTargetSelections: Record<string, string[]>;
   bigMainButton: boolean;
   replyTarget: TalkTarget | null;
   loginOptions: LoginOptions | null;
@@ -122,7 +126,7 @@ export type SessionUiState = {
 
 export const FOREGROUND_REASON =
   'In-app talk. Backgrounding keeps the session while the process is alive. The app does not wake for a new caller.';
-export const HOLD_HINT = 'Hold to talk. Slide to lock.';
+export const HOLD_HINT = 'Hold to talk.';
 
 export const initialState: SessionUiState = {
   hydrated: false,
@@ -135,8 +139,11 @@ export const initialState: SessionUiState = {
   lockMultipleTargets: false,
   tapToLock: true,
   hardwarePttPageRequest: null,
+  targetAppearance: DEFAULT_TARGET_APPEARANCE,
   mainButtonTargets: {},
+  airPodsTargets: {},
   watchTargetSelections: {},
+  liveActivityTargetSelections: {},
   bigMainButton: false,
   replyTarget: null,
   loginOptions: null,

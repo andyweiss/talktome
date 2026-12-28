@@ -51,6 +51,35 @@ function fixture() {
   return { peer, browser, broadcasts, transport, handler, status: () => describePeerMediaStatus(peer) };
 }
 
+test('the remote panel distinguishes an offline client from a lost server connection', () => {
+  const source = fs.readFileSync(require.resolve('../public/client'), 'utf8');
+  const label = { textContent: '' };
+  const badge = { className: '', title: '' };
+  const context = vm.createContext({
+    remotePanel: { state: { online: false, runtime: null } },
+    socket: { connected: true }, mediaConnectionState: { signaling: 'connected' },
+    mediaConnectionStatusEl: badge, mediaConnectionStatusLabelEl: label,
+  });
+  vm.runInContext(source.slice(
+    source.indexOf('  function renderMediaConnectionStatus('),
+    source.indexOf('  function setSignalingConnectionState('),
+  ), context);
+  context.renderMediaConnectionStatus();
+  assert.equal(label.textContent, 'Client offline');
+  assert.doesNotMatch(badge.className, /is-failed/);
+
+  context.socket.connected = false;
+  context.mediaConnectionState.signaling = 'disconnected';
+  context.renderMediaConnectionStatus();
+  assert.equal(label.textContent, 'Server unavailable');
+  assert.match(badge.className, /is-failed/);
+
+  context.socket.connected = true;
+  context.remotePanel.state = { online: true, runtime: { mediaConnection: { signaling: 'connected', send: 'failed', receive: 'idle' } } };
+  context.renderMediaConnectionStatus();
+  assert.equal(label.textContent, 'Media failed');
+});
+
 test('blocked WebRTC is visible even while signaling remains online, then recovers', () => {
   const f = fixture();
   const send = f.transport('send');
@@ -164,7 +193,7 @@ test('server ICE/DTLS changes broadcast status, while events from replaced trans
 test('admin snapshots expose user/feed media health while preserving signaling online counts', () => {
   const source = fs.readFileSync(require.resolve('../src/server/serverCore'), 'utf8');
   const peer = { kind: 'user', userId: 1, mediaTransportStates: { send: { connectionState: 'failed' } } };
-  const feed = { kind: 'feed', feedId: 2, mediaTransportStates: { receive: { connectionState: 'disconnected' } } };
+  const feed = { kind: 'feed', feedId: 2, producers: new Map(), mediaTransportStates: { receive: { connectionState: 'disconnected' } } };
   const context = vm.createContext({
     areMultipleProductionsEnabled: () => false,
     buildBridgePortStatus: () => null,
@@ -175,7 +204,8 @@ test('admin snapshots expose user/feed media health while preserving signaling o
     normalizeRuntimeTalkTargets: () => [], getFreshBrowserMediaStats: () => null,
     getFreshClientDeviceStatus: () => null,
     statusIsoTimestamp: () => null, describeStatusClient: () => 'Browser', statusRemoteAddress: () => '127.0.0.1',
-    describePeerMediaStatus, companionUserState: new Map(), getBridgeRegistrySnapshot: () => [],
+    describePeerMediaStatus, describeFeedRtp: require('../src/server/feedRtpStatus').describeFeedRtp,
+    companionUserState: new Map(), getBridgeRegistrySnapshot: () => [],
     companionNamespace: null, peers: new Map([['user', peer], ['feed', feed]]),
     SERVER_APP_VERSION: 'test', SERVER_STARTED_AT: 0,
     isRunningInContainer: () => false, isServerRestartSupported: () => false, WEB_ACCESS: {},

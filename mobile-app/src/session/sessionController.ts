@@ -1,8 +1,8 @@
 import { AppState, Platform } from 'react-native';
 
 import { ApiClient } from '../auth/apiClient';
-import type { CookieMap } from '../auth/cookieJar';
-import { SessionConflictError, SessionCookieUnavailableError, TlsUntrustedError } from '../auth/errors';
+import { SESSION_COOKIE_NAME, sessionCookie, type CookieMap } from '../auth/cookieJar';
+import { InvalidCredentialsError, SessionConflictError, SessionCookieUnavailableError, TlsCertificateExpiredError, TlsUntrustedError } from '../auth/errors';
 import { HttpRequestTimeoutError, TalkToMeHttp } from '../auth/http';
 import { LocalNetworkUnavailableError } from '../auth/localNetworkRetry';
 import { hasSessionCookie, readNativeCookies } from '../auth/nativeCookies';
@@ -17,6 +17,7 @@ import {
   parseProductions,
   talkTargetIdentity,
   type ActiveProducer,
+  type LoginOptions,
   type OperatorIdentity,
   type Production,
   type TargetAudioPreference,
@@ -25,9 +26,10 @@ import {
 import { audioSessionAvailable, playConnectionCue } from '../audio/session';
 import { hasSystemRoutePicker } from '../audio/routes';
 import { parseServerAddress } from '../servers/parseServerAddress';
-import { looksLikeTlsFailure } from '../servers/tlsFailure';
+import { isExpiredCertificateError, looksLikeTlsFailure } from '../servers/tlsFailure';
 import { pinMatches } from '../servers/tlsPins';
 import {
+  forgetTlsPinIfSystemTrusted,
   hydrateTlsPins,
   probeServerCertificate,
   rememberTlsPin,
@@ -40,7 +42,6 @@ import { startBleNative } from '../ble/native';
 import { loadBlePreferences } from '../ble/preferences';
 import type { BleTargetSelection } from '../ble/target';
 import type { PttButton } from '../hardware/events';
-import { slideToLockHint } from '../talk/slideToLock';
 import { loadAudioPreferences } from './audioPrefs';
 import { loadConferenceListen } from './conferenceListen';
 import {
@@ -54,18 +55,22 @@ import { readNativeDeviceStatus } from '../protocol/deviceStatus';
 import { createClientStatusReporter } from './clientStatusReporter';
 import {
   loadProfileBundle,
+  loginSessionForProfile,
   passwordForProfile,
   profileCanAutoConnect,
   profileIdentity,
   removeProfile,
   savePasswordForProfile,
+  saveLoginSessionForProfile,
   saveProfileBundle,
   upsertProfile,
   type SavedProfile,
+  type SavedLoginSession,
 } from './remembered';
 import { canAnnounceConnectionRecovery, createConnectionCues, transportReportsLoss } from './connectionCues';
 import { normalizeWatchTargetKeys } from '../watch/selection';
 import { mainButtonStorageKey } from './mainButton';
+import { normalizeLiveActivityTargetKeys } from './liveActivityTargets';
 import { readKeyOverrides, wireKeyOverrides } from '../keyboard/bindings';
 import { hydrateKeyboardPreferences, saveKeyboardOverrides, useKeyboardPreferences } from '../keyboard/preferences';
 import { targetOrderPayload } from './targetOrder';
@@ -95,6 +100,7 @@ export class SessionController {
   private http: TalkToMeHttp | null = null;
   private pendingPassword?: string;
   private pendingLoginToken = false;
+  private takeoverLogin: { identity: OperatorIdentity; profileKey: string } | null = null;
   private certificateRetry?: () => Promise<void>;
   private reconnecting = false;
   private profileAttempt: AbortController | null = null;
@@ -143,6 +149,7 @@ export class SessionController {
       await this.mediaCoordinator.setOperatorAudio({
         feedDimDb: settings.dimAmountDb, feedDimSelf: settings.dimFeedsWhileSpeaking,
         feedDimIncoming: settings.dimWhenAddressed, playConnectionSounds: settings.playConnectionSounds,
+        ...(typeof settings.showIncomingLevels === 'boolean' ? { showIncomingLevels: settings.showIncomingLevels } : {}),
         echoCancellation: settings.audioAutoProcessing, noiseSuppression: settings.audioAutoProcessing,
         autoGainControl: settings.audioAutoProcessing,
       });
@@ -223,7 +230,9 @@ export class SessionController {
       leftHanded: bundle.leftHanded ?? false,
       lockMultipleTargets: bundle.lockMultipleTargets ?? false,
       mainButtonTargets: bundle.mainButtonTargets ?? {},
+      airPodsTargets: bundle.airPodsTargets ?? {},
       watchTargetSelections: bundle.watchTargetSelections ?? {},
+      liveActivityTargetSelections: bundle.liveActivityTargetSelections ?? {},
       bigMainButton: bundle.bigMainButton === true,
       audioSessionAvailable: audioSessionAvailable(),
       capabilityReason: this.background.capabilityReason({
@@ -272,16 +281,21 @@ export class SessionController {
       useSessionStore.setState({ loginOptions: null });
       return;
     }
+    let loginOptions: LoginOptions = { guestLogin: { enabled: false, label: 'Guest' }, sso: { enabled: false } };
     try {
-      this.prepareHttp(serverAddress);
-      const loginOptions = await this.api?.loginOptions();
-      useSessionStore.setState({
-        loginOptions: loginOptions ?? { guestLogin: { enabled: false, label: 'Guest' }, sso: { enabled: false } },
+      // Input-driven lookups can overlap a login and must not replace its HTTP client or cookies.
+      const { baseUrl } = parseServerAddress(serverAddress);
+      const http = new TalkToMeHttp({
+        baseUrl,
+        retryLocalNetworkErrors: Platform.OS === 'ios',
+        getCookies: () => ({}),
+        setCookies: () => {},
       });
-    } catch {
-      useSessionStore.setState({
-        loginOptions: { guestLogin: { enabled: false, label: 'Guest' }, sso: { enabled: false } },
-      });
+      loginOptions = await new ApiClient(http).loginOptions();
+    } catch {}
+
+    if (useSessionStore.getState().serverAddress === serverAddress) {
+      useSessionStore.setState({ loginOptions });
     }
   }
 
@@ -312,21 +326,39 @@ export class SessionController {
     token: string;
     rememberPassword?: boolean;
     force?: boolean;
-  }): Promise<void> {
-    this.pendingPassword = input.token;
+  }, resume?: { profileId: string; session: SavedLoginSession }): Promise<void> {
+    this.pendingPassword = input.token || undefined;
     const attempt = this.profileAttempt;
     this.pendingLoginToken = true;
     this.beginConnect(input.serverAddress, useSessionStore.getState().username, input.rememberPassword ?? true);
-    await this.probeAndHealth(() => this.loginWithToken(input));
+    await this.probeAndHealth(() => this.loginWithToken(input, resume));
     if (attempt?.signal.aborted) return;
-    useSessionStore.setState({ statusMessage: 'Signing in with login link…' });
-    const identity = await this.requireApi().loginToken(input.token);
-    if (attempt?.signal.aborted) return;
+    let identity: OperatorIdentity | null = null;
+    if (resume) {
+      useSessionStore.setState({ statusMessage: 'Restoring saved session…' });
+      this.cookies = { [SESSION_COOKIE_NAME]: resume.session.cookie };
+      const current = await this.requireApi().loginSession();
+      if (attempt?.signal.aborted) return;
+      if (current?.id === resume.session.userId) {
+        identity = current;
+      } else {
+        this.cookies = {};
+        await saveLoginSessionForProfile(resume.profileId, undefined).catch(() => {});
+        if (attempt?.signal.aborted) return;
+      }
+    }
+    if (!identity) {
+      if (!input.token) throw new Error('This profile needs a new login link. Scan a new QR code or sign in with a password.');
+      useSessionStore.setState({ statusMessage: 'Signing in with login link…' });
+      identity = await this.requireApi().loginToken(input.token);
+      if (attempt?.signal.aborted) return;
+      await this.attachSessionCookie(input.serverAddress, attempt?.signal);
+      if (attempt?.signal.aborted) return;
+    }
     useSessionStore.setState({ username: identity.name });
-    await this.attachSessionCookie(input.serverAddress, attempt?.signal);
-    if (attempt?.signal.aborted) return;
     if (!(await this.finishIdentity(identity, input.force === true))) return;
     await this.persistCurrentProfile(input.token);
+    await this.rememberQrSession(identity);
   }
 
   async loginGuest(input: { serverAddress: string; displayName?: string; force?: boolean }): Promise<void> {
@@ -409,6 +441,20 @@ export class SessionController {
 
   async takeOver(): Promise<void> {
     const state = useSessionStore.getState();
+    const takeover = this.takeoverLogin;
+    this.takeoverLogin = null;
+    if (takeover?.identity.kind === 'user' && takeover.profileKey === profileIdentity(state.serverAddress, state.username)) {
+      useSessionStore.setState({ status: 'connecting', conflictName: undefined, error: null });
+      try {
+        if (await this.finishIdentity(takeover.identity, true)) {
+          await this.persistCurrentProfile(this.pendingPassword);
+          await this.rememberQrSession(takeover.identity);
+        }
+        return;
+      } catch (error) {
+        if (!(error instanceof SessionCookieUnavailableError)) throw error;
+      }
+    }
     if (state.identity?.kind === 'guest') {
       await this.loginGuest({
         serverAddress: state.serverAddress,
@@ -439,6 +485,26 @@ export class SessionController {
     await this.persistCurrentProfile();
     await this.teardownSession();
     this.applyDisconnectedState({ paused: false, addingProfile: false, statusMessage });
+  }
+
+  private async rememberQrSession(identity: OperatorIdentity | null): Promise<void> {
+    const { activeProfileId, rememberPassword } = useSessionStore.getState();
+    const cookie = sessionCookie(this.cookies);
+    if (!activeProfileId || identity?.kind !== 'user' || typeof identity.id !== 'number'
+      || !this.pendingLoginToken || !rememberPassword || !cookie) return;
+    await saveLoginSessionForProfile(activeProfileId, { cookie, userId: identity.id }).catch(() => {});
+  }
+
+  private async handleSessionTakenOver(): Promise<void> {
+    this.sessionEnding = true;
+    // Taking over an intercom socket does not sign the account out of HTTP.
+    const savingSession = this.rememberQrSession(useSessionStore.getState().identity);
+    await this.teardownSession({ takenOver: true });
+    await savingSession;
+    this.applyDisconnectedState({
+      paused: false, addingProfile: false,
+      statusMessage: 'This session was disconnected because another login took over.',
+    });
   }
 
   async disconnect(): Promise<void> {
@@ -521,16 +587,20 @@ export class SessionController {
         });
         return;
       }
+      if (profile.loginToken) {
+        const savedSession = await loginSessionForProfile(profile.id);
+        if (attempt.signal.aborted) return;
+        if (password || savedSession) {
+          await this.loginWithToken({
+            serverAddress: profile.serverAddress,
+            token: password ?? '',
+            rememberPassword: profile.rememberPassword,
+          }, savedSession ? { profileId: profile.id, session: savedSession } : undefined);
+          return;
+        }
+      }
       if (!password) {
         useSessionStore.setState({ addingProfile: true, status: 'idle' });
-        return;
-      }
-      if (profile.loginToken) {
-        await this.loginWithToken({
-          serverAddress: profile.serverAddress,
-          token: password,
-          rememberPassword: profile.rememberPassword,
-        });
         return;
       }
       await this.login({
@@ -545,13 +615,18 @@ export class SessionController {
         useSessionStore.setState({
           addingProfile: true,
           status: 'idle',
-          conflictName: error.existing?.name,
+          conflictName: error.existing?.name ?? profile.username,
           error: null,
         });
         return;
       }
       if (error instanceof TlsUntrustedError) {
         useSessionStore.setState({ addingProfile: true, status: 'idle', error: useSessionStore.getState().pendingCertificate ? null : error.message });
+        return;
+      }
+      if (profile.loginToken && error instanceof InvalidCredentialsError) {
+        this.applyDisconnectedState({ paused: false, addingProfile: true, statusMessage: '' });
+        useSessionStore.setState({ error: 'This profile needs a new login link. Scan a new QR code or sign in with a password.' });
         return;
       }
       try {
@@ -688,7 +763,7 @@ export class SessionController {
     heartbeat.start();
   }
 
-  private async teardownSession(): Promise<void> {
+  private async teardownSession({ takenOver = false }: { takenOver?: boolean } = {}): Promise<void> {
     this.clientStatusReporter?.stop();
     this.clientStatusReporter = null;
     this.sessionEnding = true;
@@ -706,15 +781,21 @@ export class SessionController {
     } catch {
       // ignore
     }
-    try {
-      await this.signaling?.logout();
-    } catch {
-      // ignore
-    }
-    try {
-      await this.api?.logout(identity?.id, this.signaling?.socketId);
-    } catch {
-      // ignore
+    if (!takenOver) {
+      try {
+        await this.signaling?.logout();
+      } catch {
+        // ignore
+      }
+      try {
+        await this.api?.logout(identity?.id, this.signaling?.socketId);
+      } catch {
+        // ignore
+      }
+      const profileId = useSessionStore.getState().activeProfileId;
+      if (profileId && this.pendingLoginToken) {
+        await saveLoginSessionForProfile(profileId, undefined).catch(() => {});
+      }
     }
     this.signaling?.disconnect();
     this.media = null;
@@ -737,6 +818,7 @@ export class SessionController {
     status?: SessionUiState['status'];
     statusMessage: string;
   }): void {
+    this.takeoverLogin = null;
     const next = useSessionStore.getState();
     useSessionStore.setState({
       ...initialState,
@@ -748,7 +830,9 @@ export class SessionController {
       lockMultipleTargets: next.lockMultipleTargets,
       tapToLock: next.tapToLock,
       mainButtonTargets: next.mainButtonTargets,
+      airPodsTargets: next.airPodsTargets,
       watchTargetSelections: next.watchTargetSelections,
+      liveActivityTargetSelections: next.liveActivityTargetSelections,
       bigMainButton: next.bigMainButton,
       productionId: next.productionId,
       productionName: next.productionName,
@@ -832,15 +916,18 @@ export class SessionController {
       leftHanded: this.leftHandedExplicit ? state.leftHanded : undefined,
       lockMultipleTargets: this.lockMultipleTargetsExplicit ? state.lockMultipleTargets : undefined,
       mainButtonTargets: state.mainButtonTargets,
+      airPodsTargets: state.airPodsTargets,
       watchTargetSelections: state.watchTargetSelections,
+      liveActivityTargetSelections: state.liveActivityTargetSelections,
       bigMainButton: this.bigMainButtonExplicit ? state.bigMainButton : undefined,
     };
   }
 
   setLeftHanded(leftHanded: boolean): void {
     this.leftHandedExplicit = true;
-    useSessionStore.setState({ leftHanded, statusMessage: slideToLockHint(leftHanded) });
+    useSessionStore.setState({ leftHanded });
     this.persistLayout();
+    this.background.syncPresence();
   }
 
   setLockMultipleTargets(lockMultipleTargets: boolean): void {
@@ -882,6 +969,16 @@ export class SessionController {
     this.background.syncPresence();
   }
 
+  setAirPodsTarget(identity: string | null): void {
+    const state = useSessionStore.getState();
+    const key = mainButtonStorageKey(state.activeProfileId, state.productionId);
+    const airPodsTargets = { ...state.airPodsTargets };
+    if (identity === null) delete airPodsTargets[key];
+    else airPodsTargets[key] = identity;
+    useSessionStore.setState({ airPodsTargets });
+    this.persistLayout();
+  }
+
   setWatchTargets(keys: string[] | null): void {
     const state = useSessionStore.getState();
     const scope = mainButtonStorageKey(state.activeProfileId, state.productionId);
@@ -895,6 +992,18 @@ export class SessionController {
 
   persistLayout(): void {
     void this.persistCurrentProfile();
+  }
+
+  setLiveActivityTargets(keys: string[]): void {
+    const state = useSessionStore.getState();
+    const scope = mainButtonStorageKey(state.activeProfileId, state.productionId);
+    const selections = { ...state.liveActivityTargetSelections };
+    const targets = normalizeLiveActivityTargetKeys(keys);
+    if (targets.length) selections[scope] = targets;
+    else delete selections[scope];
+    useSessionStore.setState({ liveActivityTargetSelections: selections });
+    this.persistLayout();
+    this.background.syncPresence();
   }
 
   private bindSignaling(signaling: SignalingClient): void {
@@ -948,11 +1057,9 @@ export class SessionController {
         this.background.syncPresence();
       },
       onSessionKicked: (info) => {
-        const message =
-          info.reason === 'duplicate-login'
-            ? 'This session was disconnected because another login took over.'
-            : 'The session was disconnected by the server.';
-        void this.logout(message);
+        if (this.signaling !== signaling || this.sessionEnding) return;
+        if (info.reason === 'duplicate-login') void this.handleSessionTakenOver();
+        else void this.logout('The session was disconnected by the server.');
       },
       onTargetsUpdated: () => {
         void this.mediaCoordinator.refreshTargets();
@@ -1040,10 +1147,11 @@ export class SessionController {
     useSessionStore.setState({ statusMessage: 'Reconnecting…' });
     try {
       const identity = useSessionStore.getState().identity;
-      if (!identity || !this.signaling) {
+      const signaling = this.signaling;
+      if (!identity || !signaling) {
         return;
       }
-      let register = await this.signaling.register(
+      let register = await signaling.register(
         identity,
         false,
         useSessionStore.getState().productionId,
@@ -1052,10 +1160,10 @@ export class SessionController {
         const sameStaleSocket =
           Boolean(this.lastSocketId) && register.existing?.socketId === this.lastSocketId;
         if (!sameStaleSocket) {
-          await this.logout('Could not re-register after reconnect.');
+          await this.handleSessionTakenOver();
           return;
         }
-        register = await this.signaling.register(
+        register = await signaling.register(
           identity,
           true,
           useSessionStore.getState().productionId,
@@ -1086,6 +1194,7 @@ export class SessionController {
       await this.mediaCoordinator.rebuildMediaAfterReconnect();
       this.reconnectFailures = 0;
       this.announceConnectionRecovery();
+      this.refreshTargetAppearanceAfterReconnect(signaling);
     } catch (error) {
       if (useSessionStore.getState().identity?.kind === 'user' && this.pendingPassword) {
         try {
@@ -1107,6 +1216,17 @@ export class SessionController {
     } finally {
       this.reconnecting = false;
     }
+  }
+
+  private refreshTargetAppearanceAfterReconnect(signaling: SignalingClient): void {
+    const api = this.api;
+    const socketId = signaling.socketId;
+    if (!api || this.signaling !== signaling) return;
+    void api.defaultClientSettings().then(({ targetAppearance }) => {
+      if (this.api !== api || this.signaling !== signaling || signaling.socketId !== socketId) return;
+      this.serverClientDefaults = { ...this.serverClientDefaults, targetAppearance };
+      useSessionStore.setState({ targetAppearance: targetAppearance ?? initialState.targetAppearance });
+    });
   }
 
   private async reauthenticateUser(): Promise<void> {
@@ -1131,6 +1251,7 @@ export class SessionController {
 
   private beginConnect(serverAddress: string, username: string, rememberPassword: boolean): void {
     this.sessionEnding = false;
+    this.takeoverLogin = null;
     this.certificateRetry = undefined;
     useSessionStore.setState({
       status: 'connecting',
@@ -1177,6 +1298,12 @@ export class SessionController {
     const server = new URL(parseServerAddress(serverAddress).baseUrl);
     const attempt = this.profileAttempt;
     const api = this.requireApi();
+    const savedPin = storedPinForHost(server.hostname);
+    if (savedPin) {
+      await forgetTlsPinIfSystemTrusted(server, savedPin, attempt?.signal);
+      if (attempt?.signal.aborted) return;
+      if (this.api !== api) throw new TlsUntrustedError();
+    }
     try {
       const health = await api.health();
       this.serverAppVersion = health.appVersion;
@@ -1184,20 +1311,29 @@ export class SessionController {
     } catch (error) {
       if (error instanceof Error && error.name === 'AbortError') throw error;
       if (error instanceof LocalNetworkUnavailableError || error instanceof HttpRequestTimeoutError) throw error;
-      if (!looksLikeTlsFailure(error)) {
+      if (isExpiredCertificateError(error)) throw new TlsCertificateExpiredError();
+
+      // Some fetch implementations report a TLS rejection as a generic network failure.
+      const tlsFailure = looksLikeTlsFailure(error);
+      const ambiguousFailure = error instanceof Error && /^(?:Network request failed|fetch failed|(?:fetch failed: .*?: )?Chain validation failed\.?)$/i.test(error.message);
+      const probe = tlsFailure || ambiguousFailure ? await probeServerCertificate(server.origin) : null;
+      if (attempt?.signal.aborted) return;
+      if (this.api !== api) throw error;
+
+      const matchingProbe = probe && sameTlsHostname(probe.hostname, server.hostname) &&
+        useSessionStore.getState().serverAddress === serverAddress ? probe : null;
+      if (matchingProbe?.expired) throw new TlsCertificateExpiredError();
+
+      if (!tlsFailure) {
         useSessionStore.setState({
           statusMessage: 'Health check failed; trying login anyway.',
         });
         return;
       }
 
-      const probe = await probeServerCertificate(server.origin);
-      if (attempt?.signal.aborted) return;
-      if (this.api !== api) throw new TlsUntrustedError();
-
-      if (probe && sameTlsHostname(probe.hostname, server.hostname) && useSessionStore.getState().serverAddress === serverAddress) {
-        const known = storedPinForHost(probe.hostname);
-        if (pinMatches(known, probe.sha256)) {
+      if (matchingProbe) {
+        const known = storedPinForHost(matchingProbe.hostname);
+        if (pinMatches(known, matchingProbe.sha256)) {
           useSessionStore.setState({
             statusMessage: 'Health check failed; pinned certificate is already trusted. Trying login.',
           });
@@ -1206,7 +1342,7 @@ export class SessionController {
         this.certificateRetry = retry;
         useSessionStore.setState({
           status: 'idle',
-          pendingCertificate: { ...probe, serverAddress },
+          pendingCertificate: { ...matchingProbe, serverAddress },
           error: null,
           statusMessage: 'This certificate is not in the system trust store.',
         });
@@ -1245,11 +1381,13 @@ export class SessionController {
     if (this.signaling !== signaling) return false;
 
     if (isRegisterConflict(register)) {
+      const { serverAddress, username } = useSessionStore.getState();
+      this.takeoverLogin = { identity, profileKey: profileIdentity(serverAddress, username) };
       signaling.disconnect();
       this.signaling = null;
       useSessionStore.setState({
         status: 'idle',
-        conflictName: register.existing?.name,
+        conflictName: register.existing?.name ?? identity.name,
         statusMessage: '',
       });
       throw new SessionConflictError(register.existing);
@@ -1338,7 +1476,10 @@ export class SessionController {
   private async refreshServerClientDefaults(): Promise<void> {
     this.serverClientDefaults = (await this.api?.defaultClientSettings()) ?? {};
     const defaults = this.serverClientDefaults;
-    useSessionStore.setState({ tapToLock: defaults.tapToLock !== false });
+    useSessionStore.setState({
+      tapToLock: defaults.tapToLock !== false,
+      targetAppearance: defaults.targetAppearance ?? initialState.targetAppearance,
+    });
     const operatorAudio = resolveOperatorAudio(this.operatorAudioOverrides, defaults);
     useSessionStore.setState({ operatorAudio });
     this.media?.setOperatorAudio(operatorAudio);
@@ -1415,6 +1556,22 @@ export class SessionController {
     if (profileId === useSessionStore.getState().activeProfileId && productionId === useSessionStore.getState().productionId) await this.mediaCoordinator.refreshTargets();
   }
 
+  async targetColors() {
+    return this.requireApi().fetchTargetColors();
+  }
+
+  async saveTargetColor(target: TalkTarget, color: string | null): Promise<void> {
+    const { identity, activeProfileId, productionId } = useSessionStore.getState();
+    if (identity?.kind !== 'user') throw new Error('User login required.');
+    await this.requireApi().saveTargetColor(productionId, target, color);
+    const current = useSessionStore.getState();
+    if (activeProfileId !== current.activeProfileId || productionId !== current.productionId) return;
+    const key = talkTargetIdentity(target);
+    useSessionStore.setState({ targets: current.targets.map(item =>
+      talkTargetIdentity(item) === key ? { ...item, color: color ?? undefined } : item
+    ) });
+  }
+
   async saveTargetOrder(next: TalkTarget[]): Promise<void> {
     const previous = useSessionStore.getState().targets;
     useSessionStore.setState({ targets: next });
@@ -1445,6 +1602,12 @@ export class SessionController {
   }
 
   // Media façade.
+  async incomingAudioStats(targetKeys: ReadonlySet<string>) {
+    const media = this.media;
+    const stats = await media?.incomingAudioStats(targetKeys);
+    return media === this.media ? stats : undefined;
+  }
+
   audioPreference(target: TalkTarget): TargetAudioPreference {
     return this.mediaCoordinator.audioPreference(target);
   }
