@@ -148,14 +148,20 @@ export class SignalingClient {
     return this.socket?.connected === true;
   }
 
-  /** TalkToMe 1.5.6. Volatile so an outage cannot queue a reply that clears the warning. */
+  /**
+   * TalkToMe 1.5.6. Not volatile: this client is polling-only, and Socket.IO silently drops a
+   * volatile packet while an HTTP POST is in flight. Rapid talk taps keep a POST in flight almost
+   * constantly, so the probes never left the phone and "Server not responding" fired although the
+   * server was fine. A probe queued during an outage cannot clear the warning: the heartbeat
+   * ignores replies older than its timeout and replies from an older connection.
+   */
   emitConnectionHealth(timeoutMs: number, onReply: (error: unknown, reply: unknown) => void): void {
     const socket = this.socket;
     if (!socket) {
       onReply(new Error('disconnected'), null);
       return;
     }
-    socket.volatile.timeout(timeoutMs).emit('connection-health', (error: unknown, reply: unknown) => {
+    socket.timeout(timeoutMs).emit('connection-health', (error: unknown, reply: unknown) => {
       onReply(error, reply);
     });
   }
