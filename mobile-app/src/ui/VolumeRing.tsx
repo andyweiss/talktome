@@ -14,6 +14,9 @@ type Props = {
   muted?: boolean;
   dimmed?: boolean;
   compact?: boolean;
+  dense?: boolean;
+  largerReadout?: boolean;
+  paddedReadout?: boolean;
   variant?: 'ring' | 'readout';
   accessibilityLabel: string;
   onPress?: () => void;
@@ -28,6 +31,9 @@ export function VolumeRing({
   muted = false,
   dimmed = false,
   compact = false,
+  dense = false,
+  largerReadout = false,
+  paddedReadout = false,
   variant = 'ring',
   accessibilityLabel,
   onPress,
@@ -52,14 +58,34 @@ export function VolumeRing({
   const face = readout ? (
     <View
       pointerEvents="none"
-      style={[styles.readout, muted && styles.readoutMuted, dimmed && styles.readoutDimmed]}
+      style={[
+        styles.readout,
+        dense && styles.readoutDense,
+        paddedReadout && styles.readoutPadded,
+        largerReadout && styles.readoutLarge,
+        muted && styles.readoutMuted,
+        dimmed && styles.readoutDimmed,
+      ]}
     >
       {muted ? (
-        <SpeakerIcon muted color={colors.danger} size={14} />
+        <SpeakerIcon muted color={colors.danger} size={dense ? 11 : 14} />
       ) : (
-        <Text style={[styles.readoutValue, dimmed && styles.dimText]}>
+        <Text
+          numberOfLines={1}
+          style={[
+            styles.readoutValue,
+            dense && styles.readoutValueDense,
+            largerReadout && styles.readoutValueLarge,
+            dimmed && styles.dimText,
+          ]}
+        >
           {label}
-          <Text style={[styles.readoutUnit, dimmed && styles.dimText]}> dB</Text>
+          <Text style={[
+            styles.readoutUnit,
+            dense && styles.readoutUnitDense,
+            largerReadout && styles.readoutUnitLarge,
+            dimmed && styles.dimText,
+          ]}> dB</Text>
         </Text>
       )}
     </View>
@@ -102,7 +128,7 @@ export function VolumeRing({
     </>
   );
 
-  const box = readout ? styles.readoutHit : [styles.hit, { width: size, height: size }];
+  const box = readout ? [styles.readoutHit, dense && styles.readoutHitDense] : [styles.hit, { width: size, height: size }];
 
   if (!onPress && !onDoublePress) {
     return <View style={box}>{face}</View>;
@@ -111,8 +137,13 @@ export function VolumeRing({
   return (
     <View
       accessible
+      focusable
       accessibilityRole="button"
       accessibilityLabel={accessibilityLabel}
+      accessibilityActions={onPress ? [{ name: 'activate' }] : undefined}
+      onAccessibilityAction={event => {
+        if (event.nativeEvent.actionName === 'activate') onPress?.();
+      }}
       accessibilityHint={onAdjustBegin ? 'Tap for volume controls, double tap to mute, or hold and slide up or down to adjust' : onDoublePress ? 'Double tap to mute or unmute' : undefined}
       onAccessibilityTap={onPress}
       onStartShouldSetResponder={() => true}
@@ -188,6 +219,14 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
+  readoutHitDense: { minHeight: 20 },
+  readoutDense: { minHeight: 18, paddingHorizontal: 5, paddingVertical: 1, borderRadius: 6 },
+  readoutValueDense: { fontSize: 10 },
+  readoutUnitDense: { fontSize: 9 },
+  readoutPadded: { minWidth: 49, minHeight: 22, paddingHorizontal: 6, paddingVertical: 2 },
+  readoutLarge: { minWidth: 64, minHeight: 36, paddingHorizontal: 8, paddingVertical: 3, borderRadius: 8 },
+  readoutValueLarge: { fontSize: 13 },
+  readoutUnitLarge: { fontSize: 11 },
   readoutMuted: {
     backgroundColor: 'rgba(255,90,90,0.16)',
   },

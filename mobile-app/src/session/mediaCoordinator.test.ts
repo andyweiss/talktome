@@ -27,6 +27,7 @@ vi.mock('../media/engine', () => ({ MediaEngine: class {
   async setStoppedFeedKeys() {}
   async syncProducers() {}
   warmTalkProducer = warmTalkProducer;
+  setReceiveTarget = async () => {};
 } }));
 
 describe('operator startup', () => {

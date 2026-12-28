@@ -1,37 +1,48 @@
 import { useEffect, useRef, useState } from 'react';
-import { AppState, Pressable, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
+import { AppState, BackHandler, Platform, Pressable, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
 
 import {
   cameraTallyColor,
   cameraTallyLabel,
+  nudgeVolume,
   visibleProductionName,
   talkTargetIdentity,
   type TalkTarget,
 } from '../protocol';
-import { missingAccessoryNotice } from '../ble/bindings';
+import { bindingControlTarget, missingAccessoryNotice } from '../ble/bindings';
+import { resolveBleTalkTarget } from '../ble/target';
+import { focusOperatorTarget, isKeypadOnlyDevice } from '../hardware/native';
+import type { KeyboardEvent } from '../keyboard/NativeKeyboard';
+import { loadOperatorPreferences, useOperatorPreferences } from './operatorPreferences';
 import { connectionHealthFromSession } from '../session/connectionHealth';
 import { mainButtonStorageKey, resolveMainButton } from '../session/mainButton';
+import { radioReceiveTarget } from '../session/radioMode';
+import { ONBOARD_DEVICE_ID } from '../hardware/events';
 import { session, useSessionStore } from '../session/store';
 import { ConferenceMembersModal } from './ConferenceMembersModal';
 import { AudioRouteButton, AudioRouteMenu } from './AudioRouteButton';
 import { ConnectionStatusBadge } from './ConnectionStatusBadge';
-import { ChevronIcon, LockIcon, ReplyArrowIcon, WalkieTalkieIcon } from './icons';
+import { ChevronIcon, LockIcon, PttButtonIcon, ReplyArrowIcon, WalkieTalkieIcon } from './icons';
 import { endTalkTouches, HoldToTalk, moveTalkTouches } from './HoldToTalk';
 import {
   COLLAPSED_HEADER_HEIGHT,
+  COMPACT_REPLY_HEIGHT,
   estimateTargetListHeight,
   isCompactOperatorScreen,
+  isShortLandscapeScreen,
   isTabletOperatorScreen,
   operatorLayout,
   operatorViewport,
   shouldOfferHeaderCollapse,
 } from './layers';
-import { openSessionSheet } from './sessionSheetState';
+import { openSessionSheet, useSessionSheetOpen } from './sessionSheetState';
 import { feedVideoHeight, feedVideoLayers } from './feedVideoLayout';
 import { TargetRow } from './TargetRow';
 import { useIncomingLevelMeters } from './IncomingLevelMeter';
 import { VolumeAdjustmentHUD } from './VolumeAdjustmentHUD';
+import { VolumeOverlay } from './VolumeOverlay';
 import { colors } from './theme';
+import { confirmDisconnect } from './confirmDisconnect';
 import { KeyboardShortcuts } from '../keyboard/KeyboardShortcuts';
 
 /** Launch and short dropouts reconnect on their own; only warn when an accessory stays away. */
@@ -56,17 +67,25 @@ export function OperatorScreen() {
   const window = useWindowDimensions();
   const [measured, setMeasured] = useState({ width: 0, height: 0 });
   const { width, height } = operatorViewport(window, measured);
-  const compact = isCompactOperatorScreen(width, height);
+  const { density, topBar } = useOperatorPreferences();
+  const smallScreen = isCompactOperatorScreen(width, height);
+  const shortLandscape = isShortLandscapeScreen(width, height);
+  const compact = density === 'compact' || (density === 'auto' && smallScreen);
+  const defaultCollapsed = topBar === 'hidden' || (topBar === 'auto' && smallScreen);
+  const sheetOpen = useSessionSheetOpen(state => state.open);
+  useEffect(() => { void loadOperatorPreferences(); }, []);
   const tablet = isTabletOperatorScreen(width, height);
   const [layerIndex, setLayerIndex] = useState(0);
   const [audioMenuOpen, setAudioMenuOpen] = useState(false);
+  const [volumeTargetKey, setVolumeTargetKey] = useState<string | null>(null);
   const [conferenceTarget, setConferenceTarget] = useState<TalkTarget | null>(null);
-  const [headerCollapsed, setHeaderCollapsed] = useState(compact);
+  const [headerCollapsed, setHeaderCollapsed] = useState(defaultCollapsed);
   const [headerHeight, setHeaderHeight] = useState(96);
   const [listHeight, setListHeight] = useState(0);
   const [listWidth, setListWidth] = useState(0);
   const [expandedVideos, setExpandedVideos] = useState<Set<string>>(() => new Set());
-  const compactRef = useRef(compact);
+  const keypadHeld = useRef(false);
+  const [pageFocus, setPageFocus] = useState<string | null>(null);
   const reply = store.replyTarget;
   const mainButton = resolveMainButton({
     storedIdentity: store.mainButtonTargets[mainButtonStorageKey(store.activeProfileId, store.productionId)],
@@ -80,6 +99,8 @@ export function OperatorScreen() {
     height,
     availableHeight,
     headerCollapsed,
+    compact,
+    fontScale: window.fontScale,
   });
   const replyBeside = layout.replyBeside;
   const videoCellWidth = (listWidth || width - 32) / layout.columns - layout.gap;
@@ -134,13 +155,101 @@ export function OperatorScreen() {
     setLayerIndex(0);
   }, [store.productionId, store.targets.length, layout.columns, replyBeside]);
 
+  const hardwareTargetKeys = new Set(store.bleBindings.flatMap(binding => {
+    const target = resolveBleTalkTarget({ selection: bindingControlTarget(binding, 'ptt'), replyTarget: reply, targets: store.targets });
+    return target ? [talkTargetIdentity(target)] : [];
+  }));
+  const radioTarget = radioReceiveTarget(store);
+  const radioTargetKey = radioTarget ? talkTargetIdentity(radioTarget) : radioTarget;
+  const volumeTarget = store.targets.find(item => talkTargetIdentity(item) === volumeTargetKey)
+    ?? (reply && talkTargetIdentity(reply) === volumeTargetKey ? reply : null);
+  const volumePreference = volumeTarget ? session.audioPreference(volumeTarget) : null;
+
   useEffect(() => {
-    if (compactRef.current === compact) {
+    setVolumeTargetKey(null);
+  }, [store.productionId, store.activeProfileId]);
+  const hardwarePage = store.hardwarePttPageRequest;
+  const lastHardwarePage = useRef(hardwarePage);
+  useEffect(() => {
+    if (lastHardwarePage.current === hardwarePage) return;
+    lastHardwarePage.current = hardwarePage;
+    if (!hardwarePage || session.hasMomentaryTalk()) return;
+    const index = pages.findIndex(page => page.some(row =>
+      row.targets.some(target => talkTargetIdentity(target) === hardwarePage.targetKey)));
+    if (index < 0) return;
+    setLayerIndex(index);
+    if (isKeypadOnlyDevice() && !sheetOpen) {
+      const target = store.targets.find(item => talkTargetIdentity(item) === hardwarePage.targetKey);
+      const prefix = target && session.canTalkTo(target) ? 'operator-talk' : 'operator-card';
+      setPageFocus(`${prefix}:${hardwarePage.targetKey}`);
+    }
+  }, [hardwarePage, pages, sheetOpen, store.targets]);
+
+  useEffect(() => {
+    if (!pageFocus) return;
+    const timer = setTimeout(() => {
+      focusOperatorTarget(pageFocus);
+      setPageFocus(null);
+    }, 80);
+    return () => clearTimeout(timer);
+  }, [pageFocus, safeLayerIndex]);
+
+  useEffect(() => {
+    setHeaderCollapsed(defaultCollapsed);
+  }, [defaultCollapsed, topBar]);
+
+  function releaseKeypadTalk() {
+    if (!keypadHeld.current) return;
+    keypadHeld.current = false;
+    void session.releaseTalk(undefined, 'keypad:ok');
+  }
+
+  useEffect(() => {
+    const subscription = AppState.addEventListener('change', state => {
+      if (state !== 'active') releaseKeypadTalk();
+    });
+    return () => { subscription.remove(); releaseKeypadTalk(); };
+  }, []);
+
+  useEffect(() => {
+    if (sheetOpen || conferenceTarget || audioMenuOpen || volumeTarget || !store.operatorReady) releaseKeypadTalk();
+  }, [sheetOpen, conferenceTarget, audioMenuOpen, volumeTarget, store.operatorReady]);
+
+  function handleKeypad(event: KeyboardEvent) {
+    if (event.code === 'TalkUp') {
+      releaseKeypadTalk();
       return;
     }
-    compactRef.current = compact;
-    setHeaderCollapsed(compact);
-  }, [compact]);
+    if (sheetOpen || conferenceTarget || audioMenuOpen || volumeTarget) return;
+    const target = event.targetKey === 'main' ? mainButton.target :
+      store.targets.find(item => talkTargetIdentity(item) === event.targetKey);
+    if (event.code === 'TalkDown') {
+      if (target && session.canTalkTo(target) && !keypadHeld.current) {
+        keypadHeld.current = true;
+        void session.pressKeypadTalk(target, 'keypad:ok');
+      }
+      return;
+    }
+    const phone = store.bleBindings.find(binding => binding.id === ONBOARD_DEVICE_ID);
+    const selected = target ?? radioTarget ?? (phone
+      ? resolveBleTalkTarget({ selection: bindingControlTarget(phone), replyTarget: reply, targets: store.targets })
+      : null);
+    if (!selected) return;
+    if (event.code === 'ToggleMute') {
+      session.toggleTargetMuted(selected);
+    } else if (event.code === 'OpenVolume') {
+      setVolumeTargetKey(talkTargetIdentity(selected));
+    }
+  }
+
+  useEffect(() => {
+    if (Platform.OS !== 'android' || !isKeypadOnlyDevice() || sheetOpen || conferenceTarget || audioMenuOpen || volumeTarget) return;
+    const subscription = BackHandler.addEventListener('hardwareBackPress', () => {
+      confirmDisconnect();
+      return true;
+    });
+    return () => subscription.remove();
+  }, [sheetOpen, conferenceTarget, audioMenuOpen, volumeTarget]);
 
   const collapseHeader = () => {
     setHeaderCollapsed(true);
@@ -161,6 +270,10 @@ export function OperatorScreen() {
     missingAccessoryNotice(store.bleBindings, store.bleDevices, store.bleKind),
     ACCESSORY_NOTICE_DELAY_MS,
   );
+  const warning =
+    store.error || mediaNotice || (store.overBudget ? 'Too many incoming streams — some feeds paused.' : null);
+  const noticeInTopBar = compact && headerCollapsed;
+  const topBarNotice = noticeInTopBar ? warning || accessoryNotice : null;
   const tallyColor = cameraTallyColor(store.cameraTally);
   const tallyLabel = cameraTallyLabel(store.cameraTally);
   const mainLocked = Boolean(mainKey && store.lockedTargetKeys.includes(mainKey));
@@ -173,8 +286,8 @@ export function OperatorScreen() {
       <Pressable
         accessibilityRole="button"
         accessibilityLabel={layerLabel}
-        onPress={() => setLayerIndex((current) => (current + 1) % layers)}
-        style={[styles.layer, compact && styles.layerCompact]}
+        onPress={() => { if (!session.hasMomentaryTalk()) setLayerIndex((current) => (current + 1) % layers); }}
+        style={[styles.layer, compact && styles.layerCompact, headerCollapsed && { height: COLLAPSED_HEADER_HEIGHT }]}
       >
         {/* Reserve the widest page label, including the jump from 9 to 10. */}
         <Text
@@ -194,6 +307,7 @@ export function OperatorScreen() {
   const replyButton = (
     <HoldToTalk
       accessibilityLabel={mainButton.accessibilityLabel}
+      nativeID="operator-talk:main"
       disabled={!mainTarget}
       locked={mainLocked}
       leftHanded={store.leftHanded}
@@ -205,8 +319,9 @@ export function OperatorScreen() {
         styles.reply,
         replyBeside && styles.replyLandscape,
         compact && !replyBeside && styles.replyCompact,
-        store.bigMainButton && styles.replyBig,
-        store.bigMainButton && replyBeside && styles.replyBigLandscape,
+        store.bigMainButton && !compact && styles.replyBig,
+        store.bigMainButton && !compact && replyBeside && styles.replyBigLandscape,
+        compact && replyBeside && styles.replyCompactLandscape,
         mainTalking && styles.replyActive,
         !mainTarget && styles.replyDisabled,
       ]}
@@ -225,8 +340,8 @@ export function OperatorScreen() {
           ]}
         >
           {mainLocked ? (
-            <LockIcon color={colors.text} size={store.bigMainButton ? 28 : 22} />
-          ) : mainButton.mode === 'target' ? (
+            <LockIcon color={colors.text} size={compact ? 13 : store.bigMainButton ? 28 : 22} />
+          ) : mainButton.mode === 'target' ? !compact && (
             <WalkieTalkieIcon
               color={mainTarget ? colors.text : 'rgba(255,255,255,0.38)'}
               size={store.bigMainButton ? 32 : 22}
@@ -234,7 +349,7 @@ export function OperatorScreen() {
           ) : (
             <ReplyArrowIcon
               color={mainTarget ? colors.text : 'rgba(255,255,255,0.38)'}
-              size={store.bigMainButton ? 28 : 22}
+              size={compact ? 14 : store.bigMainButton ? 28 : 22}
             />
           )}
           <Text
@@ -246,6 +361,8 @@ export function OperatorScreen() {
               store.bigMainButton && styles.replyTextBig,
               replyBeside && styles.replyTextLandscape,
               replyBeside && store.bigMainButton && styles.replyTextBigLandscape,
+              compact && styles.replyTextCompact,
+              compact && replyBeside && styles.replyTextCompactLandscape,
               !mainTarget && styles.replyMuted,
             ]}
           >
@@ -277,19 +394,35 @@ export function OperatorScreen() {
         headerCollapsed && styles.screenPeek,
       ]}
     >
-      <KeyboardShortcuts />
+      <KeyboardShortcuts
+        onKeypad={handleKeypad}
+        onKeypadReset={releaseKeypadTalk}
+      />
       <View style={{ flex: 1 }} accessibilityElementsHidden={audioMenuOpen} importantForAccessibility={audioMenuOpen ? 'no-hide-descendants' : 'auto'}>
         {headerCollapsed ? (
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel="Show top bar"
-            accessibilityHint="Reveals name, connection, audio route, and layers"
-            onPress={expandHeader}
-            style={styles.headerPeekCard}
-          >
-            <ChevronIcon color={colors.text} direction="down" size={14} />
-            <Text style={styles.headerPeekLabel}>Show top bar</Text>
-          </Pressable>
+          <View style={styles.collapsedActions}>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={topBarNotice ? `Show top bar. ${topBarNotice}` : 'Show top bar'}
+              accessibilityHint="Reveals name, connection, audio route, and layers"
+              onPress={expandHeader}
+              style={[styles.headerPeekCard, compact && styles.headerPeekCompact]}
+            >
+              <ChevronIcon color={colors.text} direction="down" size={14} />
+              <Text
+                style={[
+                  styles.headerPeekLabel,
+                  shortLandscape && topBarNotice && styles.noticeTextShort,
+                  topBarNotice && (store.error ? styles.headerPeekError : styles.headerPeekWarning),
+                ]}
+                numberOfLines={1}
+                accessibilityLiveRegion="polite"
+              >
+                {topBarNotice || 'Show top bar'}
+              </Text>
+            </Pressable>
+            {layerButton}
+          </View>
         ) : (
           <View
             style={[styles.header, compact && styles.headerCompact]}
@@ -341,37 +474,38 @@ export function OperatorScreen() {
           </View>
         )}
 
-        {/* Reserve one line even when healthy: transient warnings must never
-            change the target grid's measured height or move a held button. */}
-        <View style={styles.noticeSlot}>
-          {store.error || mediaNotice || store.overBudget ? (
-            <Text style={store.error ? styles.error : styles.warn} numberOfLines={1}
-              accessibilityLiveRegion="polite">
-              {store.error || mediaNotice || 'Too many incoming streams — some feeds paused.'}
-            </Text>
-          ) : accessoryNotice ? (
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel={accessoryNotice}
-              accessibilityHint="Opens Accessories"
-              onPress={() => openSessionSheet('accessories')}
-              style={styles.accessoryNotice}
-            >
-              <Text style={styles.accessoryNoticeText} numberOfLines={1}>{accessoryNotice}</Text>
-              <Text style={styles.accessoryNoticeChevron}>›</Text>
-            </Pressable>
-          ) : null}
-        </View>
+        {/* Keep the target positions fixed when a notice appears. */}
+        {!noticeInTopBar ? (
+          <View style={[styles.noticeSlot, compact && styles.noticeCompact]}>
+            {warning ? (
+              <Text style={[styles.error, shortLandscape && styles.noticeTextShort]} numberOfLines={1} accessibilityLiveRegion="polite">
+                {warning}
+              </Text>
+            ) : accessoryNotice ? (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={accessoryNotice}
+                accessibilityHint="Opens Accessories"
+                onPress={() => openSessionSheet('accessories')}
+                style={styles.accessoryNotice}
+              >
+                <Text style={[styles.accessoryNoticeText, shortLandscape && styles.noticeTextShort]} numberOfLines={1}>{accessoryNotice}</Text>
+                <Text style={styles.accessoryNoticeChevron}>›</Text>
+              </Pressable>
+            ) : null}
+          </View>
+        ) : null}
 
         <View
           style={[
             styles.body,
             replyBeside && styles.bodyLandscape,
             replyBeside && store.leftHanded && styles.bodyLandscapeLeft,
+            compact && styles.bodyCompact,
           ]}
         >
           <View
-            style={styles.list}
+            style={[styles.list, compact && styles.listCompact, { gap: layout.gap }]}
             onLayout={(event) => { setListHeight(event.nativeEvent.layout.height); setListWidth(event.nativeEvent.layout.width); }}
           >
             {grid.map((row, rowIndex) => (
@@ -381,8 +515,13 @@ export function OperatorScreen() {
                     <TargetRow
                       target={target}
                       compact={compact || replyBeside}
+                      dense={compact}
+                      largerControls={compact && smallScreen && !layout.landscape}
+                      paddedVolumeReadout={compact && shortLandscape}
+                      hardwarePtt={hardwareTargetKeys.has(talkTargetIdentity(target))}
                       compactLabel={layout.columns > 1 && width / layout.columns < 400}
                       volumeReadout={compact}
+                      radioSuppressed={radioTargetKey !== undefined && radioTargetKey !== talkTargetIdentity(target)}
                       height={layout.cardHeight}
                       videoAvailable={store.videoFeedKeys.includes(talkTargetIdentity(target))}
                       videoExpanded={expandedVideos.has(talkTargetIdentity(target))}
@@ -392,6 +531,7 @@ export function OperatorScreen() {
                       onToggleVideo={() => toggleVideo(target)}
                       edgeTalkAffordance={!replyBeside}
                       onOpenConferenceMembers={setConferenceTarget}
+                      onOpenVolume={() => setVolumeTargetKey(talkTargetIdentity(target))}
                     />
                   </View>
                 ))}
@@ -409,6 +549,23 @@ export function OperatorScreen() {
         <ConferenceMembersModal target={conferenceTarget} onClose={() => setConferenceTarget(null)} />
       </View>
       <VolumeAdjustmentHUD />
+      {volumeTarget && volumePreference ? (
+        <VolumeOverlay
+          visible
+          compact={smallScreen}
+          title={volumeTarget.label}
+          level={volumePreference.volume}
+          muted={volumePreference.muted}
+          fader={store.operatorAudio.volumeFader && !isKeypadOnlyDevice()}
+          onNudge={direction => {
+            const current = session.audioPreference(volumeTarget);
+            session.setTargetVolume(volumeTarget, nudgeVolume(current.volume, direction));
+          }}
+          onChange={volume => session.setTargetVolume(volumeTarget, volume)}
+          onToggleMute={() => session.toggleTargetMuted(volumeTarget)}
+          onClose={() => setVolumeTargetKey(null)}
+        />
+      ) : null}
       {audioMenuOpen ? <AudioRouteMenu onClose={() => setAudioMenuOpen(false)} /> : null}
     </View>
   );
@@ -425,9 +582,10 @@ const styles = StyleSheet.create({
     paddingBottom: 8,
   },
   screenCompact: {
-    paddingHorizontal: 10,
-    paddingTop: 4,
-    paddingBottom: 8,
+    backgroundColor: '#111827',
+    paddingHorizontal: 6,
+    paddingTop: 3,
+    paddingBottom: 4,
   },
   screenTablet: {
     paddingHorizontal: 20,
@@ -448,11 +606,23 @@ const styles = StyleSheet.create({
     gap: 6,
   },
   headerPeekLabel: {
+    flexShrink: 1,
     color: colors.muted,
     fontSize: 11,
     fontWeight: '600',
   },
+  headerPeekError: { color: colors.danger },
+  headerPeekWarning: { color: colors.warning },
+  collapsedActions: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 4,
+  },
+  noticeTextShort: { fontSize: 10 },
+  noticeCompact: { height: 14, marginBottom: 2 },
+  replyCompactLandscape: { width: 52, minWidth: 52, paddingHorizontal: 3, borderRadius: 10 },
   headerPeekCard: {
+    flex: 1,
     flexDirection: 'row',
     gap: 6,
     height: COLLAPSED_HEADER_HEIGHT,
@@ -465,6 +635,11 @@ const styles = StyleSheet.create({
     borderColor: 'rgba(255,255,255,0.20)',
     alignItems: 'center',
     justifyContent: 'center',
+  },
+  headerPeekCompact: {
+    marginBottom: 2,
+    paddingHorizontal: 8,
+    justifyContent: 'flex-start',
   },
   identity: {
     flexGrow: 1,
@@ -549,10 +724,6 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     marginBottom: 4,
   },
-  warn: {
-    color: colors.danger,
-    fontSize: 13,
-  },
   accessoryNotice: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -590,6 +761,7 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     gap: 10,
   },
+  bodyCompact: { gap: 4 },
   bodyLandscapeLeft: {
     flexDirection: 'row-reverse',
   },
@@ -601,6 +773,7 @@ const styles = StyleSheet.create({
     gap: 8,
     overflow: 'hidden',
   },
+  listCompact: { justifyContent: 'flex-start' },
   gridRow: {
     flexDirection: 'row',
     alignItems: 'stretch',
@@ -633,9 +806,10 @@ const styles = StyleSheet.create({
     minHeight: 0,
   },
   replyCompact: {
-    minHeight: 52,
-    paddingHorizontal: 12,
-    gap: 8,
+    minHeight: COMPACT_REPLY_HEIGHT,
+    paddingHorizontal: 8,
+    gap: 4,
+    borderRadius: 10,
   },
   replyBig: {
     minHeight: 112,
@@ -691,6 +865,8 @@ const styles = StyleSheet.create({
     textAlign: 'center',
     width: '100%',
   },
+  replyTextCompact: { fontSize: 15 },
+  replyTextCompactLandscape: { fontSize: 12 },
   replyTextBigLandscape: {
     fontSize: 18,
   },

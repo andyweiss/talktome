@@ -9,6 +9,10 @@ export const CARD_PREFERRED_HEIGHT = 72;
 export const CARD_MAX_HEIGHT = 88;
 export const PORTRAIT_MAX_ROWS = 8;
 export const LANDSCAPE_MAX_ROWS = 4;
+const COMPACT_HANDSET_LANDSCAPE_MAX_ROWS = 5;
+const COMPACT_HANDSET_PORTRAIT_MAX_ROWS = 5;
+const COMPACT_HANDSET_PORTRAIT_MAX_CARD_HEIGHT = 64;
+export const COMPACT_REPLY_HEIGHT = 44;
 export const LANDSCAPE_COLUMNS = 2;
 export const HEADER_COLLAPSE_ROW_THRESHOLD = 4;
 /** Target-card minimum. The collapsed header is half of this height. */
@@ -36,6 +40,8 @@ export type OperatorLayoutInput = {
   height: number;
   availableHeight?: number;
   headerCollapsed?: boolean;
+  compact?: boolean;
+  fontScale?: number;
 };
 
 export type OperatorLayout = {
@@ -52,6 +58,10 @@ export type OperatorLayout = {
 
 export function isLandscape(width: number, height: number): boolean {
   return width > height;
+}
+
+export function isShortLandscapeScreen(width: number, height: number): boolean {
+  return isLandscape(width, height) && width <= COMPACT_SHORT_SIDE_MAX && height <= 260;
 }
 
 type Viewport = { width: number; height: number };
@@ -131,12 +141,28 @@ export function cardHeightForRows(availableHeight: number, rows: number): number
 export function operatorLayout(input: OperatorLayoutInput): OperatorLayout {
   const landscape = isLandscape(input.width, input.height);
   const tablet = isTabletOperatorScreen(input.width, input.height);
+  const compact = input.compact === true;
   const replyBeside = replyBesideTargets(input.width, input.height);
-  const columns = targetGridColumns(input.width, input.height);
-  const maxRows = targetGridMaxRows(input.width, input.height);
+  const small = compact && isCompactOperatorScreen(input.width, input.height);
+  const columns = compact && !tablet ? 1 : targetGridColumns(input.width, input.height);
+  // At P6 dimensions, use the space for four taller cards.
+  const p6Sized = isShortLandscapeScreen(input.width, input.height);
+  const smallPortrait = small && !landscape;
+  const maxRows = smallPortrait ? COMPACT_HANDSET_PORTRAIT_MAX_ROWS
+    : small && replyBeside && !p6Sized ? COMPACT_HANDSET_LANDSCAPE_MAX_ROWS
+      : targetGridMaxRows(input.width, input.height);
   const available =
     input.availableHeight ?? estimateTargetListHeight(input.width, input.height, input.headerCollapsed);
-  const rows = rowsThatFit(available, maxRows);
+  const gap = small ? 2 : compact ? 4 : CARD_GAP;
+  // Compact handset cards have one line of text and an 18 dp volume readout.
+  const minHeight = Math.max(smallPortrait ? 40 : small ? 24 : 44, Math.ceil(18 * (input.fontScale ?? 1) + 6));
+  const preferredHeight = smallPortrait ? COMPACT_HANDSET_PORTRAIT_MAX_CARD_HEIGHT : small ? 40 : 56;
+  const rows = compact
+    ? Math.max(1, Math.min(maxRows, Math.floor((available + gap) / (minHeight + gap))))
+    : rowsThatFit(available, maxRows);
+  const cardHeight = compact
+    ? Math.max(0, Math.min(Math.max(minHeight, preferredHeight), (available - (rows - 1) * gap) / rows))
+    : cardHeightForRows(available, rows);
   return {
     landscape,
     tablet,
@@ -144,8 +170,8 @@ export function operatorLayout(input: OperatorLayoutInput): OperatorLayout {
     columns,
     rows,
     layerSize: rows * columns,
-    cardHeight: cardHeightForRows(available, rows),
-    gap: CARD_GAP,
+    cardHeight,
+    gap,
     maxRows,
   };
 }

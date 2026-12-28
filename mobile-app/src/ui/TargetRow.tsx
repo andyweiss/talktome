@@ -1,10 +1,9 @@
-import { useState, type ReactNode } from 'react';
+import { type ReactNode } from 'react';
 import { Pressable, StyleSheet, Text, View, type StyleProp, type ViewStyle } from 'react-native';
 
 import {
   DEFAULT_AUDIO_PREFERENCE,
   formatLinearLevelDb,
-  nudgeVolume,
   talkTargetIdentity,
   type TalkTarget,
 } from '../protocol';
@@ -17,6 +16,7 @@ import {
   HeadphonesIcon,
   ListenOnlyIcon,
   LockIcon,
+  PttButtonIcon,
   PersonIcon,
   PlayIcon,
   StopIcon,
@@ -29,15 +29,19 @@ import { IncomingLevelMeter } from './IncomingLevelMeter';
 import { colors } from './theme';
 import { useKeyboardActivity } from '../keyboard/activity';
 import { conferenceSpeakingLabel, targetActivity } from './targetActivity';
-import { VolumeOverlay } from './VolumeOverlay';
 import { VolumeRing } from './VolumeRing';
 import { beginVolumeAdjustment, endVolumeAdjustment, moveVolumeAdjustment, useVolumeAdjustment } from './volumeAdjustmentState';
 
 type Props = {
   target: TalkTarget;
   compact?: boolean;
+  dense?: boolean;
+  largerControls?: boolean;
+  paddedVolumeReadout?: boolean;
+  hardwarePtt?: boolean;
   compactLabel?: boolean;
   volumeReadout?: boolean;
+  radioSuppressed?: boolean;
   height?: number;
   edgeTalkAffordance?: boolean;
   videoAvailable?: boolean;
@@ -47,16 +51,22 @@ type Props = {
   videoError?: string;
   onToggleVideo?: () => void;
   onOpenConferenceMembers?: (target: TalkTarget) => void;
+  onOpenVolume: () => void;
 };
 
 export function TargetRow({
   target,
   compact = false,
+  dense = false,
+  largerControls = false,
+  paddedVolumeReadout = false,
+  hardwarePtt = false,
   compactLabel = false,
   volumeReadout = false,
+  radioSuppressed = false,
   height,
   edgeTalkAffordance = false,
-  onOpenConferenceMembers,
+  onOpenConferenceMembers, onOpenVolume,
   videoAvailable = false, videoExpanded = false, videoHeight = 0,
   videoStreamURL, videoError, onToggleVideo,
 }: Props) {
@@ -79,7 +89,6 @@ export function TargetRow({
   const targetAppearance = useSessionStore((state) => state.targetAppearance);
   const feedStopped = useSessionStore((state) => state.stoppedFeedKeys.includes(key));
   const feedOnline = useSessionStore((state) => state.activeFeedKeys.includes(key));
-  const volumeFader = useSessionStore((state) => state.operatorAudio.volumeFader);
   const showIncomingLevels = useSessionStore((state) => state.operatorAudio.showIncomingLevels);
   const canTalk = session.canTalkTo(target);
   // Web `#targets-list .talk-btn` always paints the walkie, including offline
@@ -91,10 +100,10 @@ export function TargetRow({
     type: target.type, incoming, feedOnline, feedStopped, userOnline,
   });
   const listenOnly = target.type === 'conference' && !target.canTalk;
-  const [volumeOpen, setVolumeOpen] = useState(false);
   const tight = compact || (height != null && height < 64);
 
   const speaking = receiving;
+  const muted = preference.muted || radioSuppressed;
   const outgoing = talking || keyboardHeld;
   const override = target.color && targetAppearance?.colors[target.color];
   const paletteColor = override ?? target.color;
@@ -129,22 +138,33 @@ export function TargetRow({
           : 'Offline';
 
   const avatarColor = dimmed ? WEB_AVATAR.offlineGlyph : WEB_AVATAR.glyph;
-  const avatar =
-    target.type === 'conference' ? (
+  const avatar = target.type === 'conference' ? (
       <Pressable
         accessibilityRole="button"
         accessibilityLabel={`Choose who you hear in ${target.label}`}
         onPress={() => onOpenConferenceMembers?.(target)}
-        style={[styles.avatar, { backgroundColor: targetAvatarBackground('conference', dimmed) }]}
+        style={dense ? [styles.conferenceCompactHit, largerControls && styles.conferenceCompactHitLarge] :
+          [styles.avatar, { backgroundColor: targetAvatarBackground('conference', dimmed) }]}
       >
-        <ConferenceIcon />
-        {listenOnly ? (
+        {dense ? (
+          <View
+            pointerEvents="none"
+            style={[
+              styles.conferenceCompactIcon,
+              largerControls && styles.conferenceCompactIconLarge,
+              { backgroundColor: targetAvatarBackground('conference', dimmed) },
+            ]}
+          >
+            <ConferenceIcon size={largerControls ? 17 : 13} />
+          </View>
+        ) : <ConferenceIcon />}
+        {listenOnly && !dense ? (
           <View style={styles.listenBadge}>
             <ListenOnlyIcon color={colors.muted} size={10} />
           </View>
         ) : null}
       </Pressable>
-    ) : canToggleVideo ? (
+    ) : dense ? null : canToggleVideo ? (
       <View pointerEvents="none" style={[styles.avatar, { backgroundColor: targetAvatarBackground('feed', dimmed) }]}>
         <Text style={{ fontSize: 22 }}>📺</Text>
       </View>
@@ -158,30 +178,39 @@ export function TargetRow({
       </View>
     );
 
+  const showCompactStatus = receiving || dimmed || listenOnly || (target.type === 'feed' && feedStopped);
   const identity = (
     <View style={styles.identity} pointerEvents="none">
-      <View style={styles.nameRow}>
-        {locked ? <LockIcon color={foreground ?? colors.text} size={14} /> : null}
+      <View style={[styles.nameRow, dense && styles.nameRowDense]}>
+        {hardwarePtt ? <PttButtonIcon color={foreground} size={dense ? 12 : 14} /> : null}
+        {locked ? <LockIcon color={foreground ?? colors.text} size={dense ? 12 : 14} /> : null}
         <Text
-          style={[styles.label, compactLabel && styles.labelCompact, dimmed && !customColor && styles.dimText, customTextStyle]}
+          style={[
+            styles.label,
+            compactLabel && styles.labelCompact,
+            dense && styles.labelDense,
+            largerControls && styles.labelLarge,
+            dimmed && !customColor && styles.dimText,
+            customTextStyle,
+          ]}
           numberOfLines={1}
           adjustsFontSizeToFit
           minimumFontScale={0.85}
         >
           {target.label}
         </Text>
+        {dense && showCompactStatus ? <Text style={[styles.metaDense, customTextStyle]} numberOfLines={1}>{meta}</Text> : null}
       </View>
-      <Text style={[styles.meta, customTextStyle]} numberOfLines={1}>
-        {meta}
-      </Text>
+      {!dense ? <Text style={[styles.meta, customTextStyle]} numberOfLines={1}>{meta}</Text> : null}
     </View>
   );
 
-  const wrapTalk = (children: ReactNode, style: StyleProp<ViewStyle>, accessibilityLabel: string) => {
+  const wrapTalk = (children: ReactNode, style: StyleProp<ViewStyle>, accessibilityLabel: string, keypad = false) => {
     if (canTalk) {
       return (
         <HoldToTalk
-          accessibilityLabel={locked ? `Unlock ${target.label}` : accessibilityLabel}
+          accessibilityLabel={`${locked ? `Unlock ${target.label}` : accessibilityLabel}${hardwarePtt ? ', hardware PTT target' : ''}`}
+          nativeID={keypad ? `operator-talk:${key}` : undefined}
           disabled={!canTalk}
           locked={locked}
           leftHanded={leftHanded}
@@ -200,8 +229,9 @@ export function TargetRow({
 
   const talkZone = wrapTalk(
     identity,
-    [styles.talkZone, talking ? styles.talkZoneActive : null],
+    [styles.talkZone, dense && styles.talkZoneDense, talking && styles.talkZoneActive],
     `Talk to ${target.label}`,
+    true,
   );
 
   const edgeIconColor = foreground ?? (outgoing && !keepBackground ? colors.talking : dimmed ? 'rgba(255,255,255,0.28)' : colors.text);
@@ -214,15 +244,15 @@ export function TargetRow({
       accessibilityState={{ disabled: !feedOnline, selected: feedStopped }}
       disabled={!feedOnline}
       onPress={() => session.toggleFeedReception(target)}
-      style={[...talkSlotStyle, styles.feedButton, dimmed && styles.controlOffline]}
+      style={[...talkSlotStyle, styles.feedButton, dense && styles.feedButtonDense, dimmed && styles.controlOffline]}
     >
       {feedStopped ? (
-        <PlayIcon color={foreground ?? (feedOnline ? colors.text : WEB_AVATAR.offlineGlyph)} size={18} />
+        <PlayIcon color={foreground ?? (feedOnline ? colors.text : WEB_AVATAR.offlineGlyph)} size={dense ? 14 : 18} />
       ) : (
-        <StopIcon color={foreground ?? colors.text} />
+        <StopIcon color={foreground ?? colors.text} size={dense ? 12 : 14} />
       )}
     </Pressable>
-  ) : showTalkIcon ? (
+  ) : dense ? null : showTalkIcon ? (
     wrapTalk(
       <WalkieTalkieIcon color={edgeIconColor} size={tight ? 18 : 22} />,
       [...talkSlotStyle, talking && styles.talkZoneActive],
@@ -236,15 +266,16 @@ export function TargetRow({
     styles.row,
     leftHanded && styles.rowLeft,
     tight && styles.rowCompact,
+    dense && styles.rowDense,
     dimmed && styles.rowOffline,
     customColor,
     talkHighlight,
     adjustingVolume && styles.rowAdjusting,
-    height != null ? { height, minHeight: height, flex: 1, paddingVertical: tight ? 4 : 8 } : null,
+    height != null ? { height, minHeight: height, flex: 1, paddingVertical: dense ? 1 : tight ? 4 : 8 } : null,
   ];
 
   return (
-    <View style={[otherVolumeAdjusting && { opacity: 0.3 }, videoExpanded ? [styles.videoCard, dimmed && styles.rowOffline, customColor, talkHighlight,
+    <View nativeID={`operator-card:${key}`} collapsable={false} focusable={!canTalk} style={[otherVolumeAdjusting && { opacity: 0.3 }, videoExpanded ? [styles.videoCard, dimmed && styles.rowOffline, customColor, talkHighlight,
       height != null && { height: height + videoHeight }] : height != null ? { height } : undefined]}>
       {canToggleVideo ? <Pressable
         accessibilityRole="button" accessibilityLabel={`${videoExpanded ? 'Hide' : 'Show'} video, ${target.label}`}
@@ -267,14 +298,18 @@ export function TargetRow({
       >
         <VolumeRing
           level={preference.volume}
-          muted={preference.muted}
+          muted={muted}
           dimmed={dimmed}
           compact={tight}
+          dense={dense}
+          largerReadout={largerControls}
+          paddedReadout={paddedVolumeReadout}
           variant={volumeReadout ? 'readout' : 'ring'}
           accessibilityLabel={
-            preference.muted ? `Volume muted, ${target.label}` : `Volume ${formatLinearLevelDb(preference.volume)}`
+            radioSuppressed ? `Muted by Radio mode, ${target.label}`
+              : muted ? `Volume muted, ${target.label}` : `Volume ${formatLinearLevelDb(preference.volume)}`
           }
-          onPress={() => setVolumeOpen(true)}
+          onPress={onOpenVolume}
           onDoublePress={() => session.toggleTargetMuted(target)}
           onAdjustBegin={point => {
             const current = useSessionStore.getState().audioPreferences[key] ?? DEFAULT_AUDIO_PREFERENCE;
@@ -287,20 +322,6 @@ export function TargetRow({
       </View>
       {talkControl}
     </View>
-      <VolumeOverlay
-        visible={volumeOpen}
-        title={target.label}
-        level={preference.volume}
-        muted={preference.muted}
-        fader={volumeFader}
-        onNudge={(direction) => {
-          const current = useSessionStore.getState().audioPreferences[key] ?? DEFAULT_AUDIO_PREFERENCE;
-          session.setTargetVolume(target, nudgeVolume(current.volume, direction));
-        }}
-        onChange={(volume) => session.setTargetVolume(target, volume)}
-        onToggleMute={() => session.toggleTargetMuted(target)}
-        onClose={() => setVolumeOpen(false)}
-      />
     </View>
   );
 }
@@ -334,6 +355,17 @@ const styles = StyleSheet.create({
     minHeight: 62,
     paddingHorizontal: 8,
   },
+  rowDense: { gap: 4, paddingHorizontal: 7 },
+  labelDense: { fontSize: 12 },
+  labelLarge: { fontSize: 15 },
+  nameRowDense: { gap: 4 },
+  metaDense: { color: colors.muted, fontSize: 10, flexShrink: 1, maxWidth: '48%' },
+  talkZoneDense: { minHeight: 0 },
+  conferenceCompactHit: { width: 24, alignSelf: 'stretch', alignItems: 'center', justifyContent: 'center' },
+  conferenceCompactHitLarge: { width: 30 },
+  conferenceCompactIcon: { width: 16, height: 16, borderRadius: 8, alignItems: 'center', justifyContent: 'center' },
+  conferenceCompactIconLarge: { width: 22, height: 22, borderRadius: 11 },
+  feedButtonDense: { minHeight: 0, minWidth: 32, width: 32 },
   rowTalking: { backgroundColor: 'rgba(139,92,246,0.12)', borderColor: 'rgba(139,92,246,0.8)' },
   rowSpeaking: { backgroundColor: 'rgba(34,197,94,0.12)', borderColor: 'rgba(34,197,94,0.8)' },
   rowTalkingBorder: { borderColor: 'rgba(139,92,246,0.8)' },

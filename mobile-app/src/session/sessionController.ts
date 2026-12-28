@@ -242,10 +242,11 @@ export class SessionController {
       conferenceListen,
       operatorAudio: resolveOperatorAudio(operatorAudioOverrides),
       ...this.mediaCoordinator.audioDeviceFields(),
-      ...bleFieldsFromSelection(blePreferences.target, blePreferences.shortPressLocksTalk),
+      ...bleFieldsFromSelection(blePreferences.target),
       bleBindings: blePreferences.devices,
       bleFocusedDeviceId: blePreferences.devices[0]?.id ?? '',
       bleReleaseTimeoutMs: blePreferences.releaseTimeoutMs,
+      usbAccessoryAuto: blePreferences.usbAccessoryAuto,
     });
     this.pendingPassword = last ? await passwordForProfile(last.id) : undefined;
     this.pendingLoginToken = Boolean(last?.loginToken);
@@ -850,7 +851,7 @@ export class SessionController {
       bleBindings: next.bleBindings,
       bleFocusedDeviceId: next.bleFocusedDeviceId,
       bleReleaseTimeoutMs: next.bleReleaseTimeoutMs,
-      bleShortPressLocks: next.bleShortPressLocks,
+      usbAccessoryAuto: next.usbAccessoryAuto,
       bleTargetKind: next.bleTargetKind,
       bleTargetType: next.bleTargetType,
       bleTargetId: next.bleTargetId,
@@ -936,6 +937,10 @@ export class SessionController {
       void this.talk.collapseToSingleLock();
     }
     this.persistLayout();
+  }
+
+  setUsbAccessoryAuto(enabled: boolean): void {
+    this.background.setUsbAccessoryAuto(enabled);
   }
 
   setTapToLock(tapToLock: boolean, persist = true): void {
@@ -1498,6 +1503,18 @@ export class SessionController {
     await this.talk.pressTalk(target, inputKey);
   }
 
+  pressKeypadTalk(target: TalkTarget, inputKey: string): Promise<void> {
+    return this.talk.pressTalk(target, inputKey, false);
+  }
+
+  hasMomentaryTalk(): boolean {
+    return this.talk.hasMomentaryHold();
+  }
+
+  stopTalk(): Promise<void> {
+    return this.talk.unlockTalk();
+  }
+
   async lockTalk(target: TalkTarget): Promise<void> {
     await this.talk.lockTalk(target);
   }
@@ -1638,8 +1655,16 @@ export class SessionController {
     this.background.setRotaryRetargetsPtt1(deviceId, enabled);
   }
 
-  setBluetoothButtonShortPressLocks(enabled: boolean): void {
-    this.background.setBluetoothButtonShortPressLocks(enabled);
+  setAnnounceSelectedTarget(deviceId: string, enabled: boolean): void {
+    this.background.setAnnounceSelectedTarget(deviceId, enabled);
+  }
+
+  setAnnouncementVolume(deviceId: string, volume: number): void {
+    this.background.setAnnouncementVolume(deviceId, volume);
+  }
+
+  setRadioMode(deviceId: string, enabled: boolean): void {
+    this.background.setRadioMode(deviceId, enabled);
   }
 
   cycleBluetoothReleaseTimeout(): void {

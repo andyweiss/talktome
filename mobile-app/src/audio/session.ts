@@ -15,6 +15,9 @@ type NativeAudioSession = {
   updateNowPlaying?: (title: string, detail: string, active: boolean) => Promise<boolean>;
   playWatchReadyCue?: () => Promise<boolean>;
   playConnectionCue?: (name: string) => Promise<boolean>;
+  announceTarget?: (label: string, volume: number) => Promise<boolean>;
+  waitForTargetAnnouncement?: (delayMs: number) => Promise<boolean>;
+  stopTargetAnnouncement?: () => Promise<void>;
   syncHeadsetMute?: (enabled: boolean, muted: boolean) => Promise<void>;
   addListener?: (name: 'onHeadsetMuteChange', listener: (event: { muted: boolean }) => void) => { remove(): void };
 };
@@ -80,6 +83,28 @@ export async function playConnectionCue(name: 'disconnected' | 'reconnected'): P
   } catch {
     return false;
   }
+}
+
+export async function announceTarget(label: string, volume: number): Promise<boolean> {
+  try { return (await loadNative()?.announceTarget?.(label, volume)) === true; }
+  catch { return false; }
+}
+
+export function scheduleNativeTargetAnnouncementDelay(delayMs: number, run: () => void): (() => void) | undefined {
+  const native = loadNative();
+  if (!native?.waitForTargetAnnouncement) return undefined;
+  let cancelled = false;
+  void native.waitForTargetAnnouncement(delayMs).then(elapsed => {
+    if (elapsed && !cancelled) run();
+  }, () => {
+    if (!cancelled) run();
+  });
+  return () => { cancelled = true; };
+}
+
+export async function stopTargetAnnouncement(): Promise<void> {
+  try { await loadNative()?.stopTargetAnnouncement?.(); }
+  catch { /* Speech is optional. */ }
 }
 
 /** Clears leftover iOS Now Playing. TalkToMe does not register as a media player. */

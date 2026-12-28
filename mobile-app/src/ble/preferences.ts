@@ -11,17 +11,18 @@ import { DEFAULT_BLE_TARGET, parseBleTargetSelection, type BleTargetSelection } 
 const KEY = 'talktome.ble-button';
 
 export type BlePreferences = {
-  shortPressLocksTalk: boolean;
   releaseTimeoutMs: number;
   target: BleTargetSelection;
   devices: BleDeviceBinding[];
+  /** Android: use known USB accessories automatically when plugged in. */
+  usbAccessoryAuto: boolean;
 };
 
 export const DEFAULT_BLE_PREFERENCES: BlePreferences = {
-  shortPressLocksTalk: true,
   releaseTimeoutMs: DEFAULT_BLE_RELEASE_TIMEOUT_MS,
   target: DEFAULT_BLE_TARGET,
   devices: [],
+  usbAccessoryAuto: false,
 };
 
 export async function loadBlePreferences(): Promise<BlePreferences> {
@@ -32,12 +33,12 @@ export async function loadBlePreferences(): Promise<BlePreferences> {
   try {
     const parsed = JSON.parse(raw) as Partial<BlePreferences>;
     return {
-      shortPressLocksTalk: parsed.shortPressLocksTalk !== false,
       releaseTimeoutMs: parseBleReleaseTimeoutMs(
         parsed.releaseTimeoutMs === undefined ? DEFAULT_BLE_RELEASE_TIMEOUT_MS : parsed.releaseTimeoutMs,
       ),
       target: parseBleTargetSelection(parsed.target),
       devices: parseBleDeviceBindings(parsed.devices),
+      usbAccessoryAuto: parsed.usbAccessoryAuto === true,
     };
   } catch {
     return DEFAULT_BLE_PREFERENCES;

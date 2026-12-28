@@ -84,6 +84,14 @@ public final class TalkToMeAudioSessionModule: Module {
       self.controller.playWatchReadyCue()
     }
 
+    AsyncFunction("announceTarget") { (label: String, volume: Double) in
+      self.controller.announceTarget(label, volume: Float(volume))
+    }.runOnQueue(.main)
+
+    AsyncFunction("stopTargetAnnouncement") {
+      self.controller.stopTargetAnnouncement()
+    }.runOnQueue(.main)
+
     Function("audioRoutes") {
       self.controller.routeSnapshot()["routes"]
     }

@@ -1,8 +1,9 @@
 import { useEffect, useState } from 'react';
-import { Platform, Switch, Text, View } from 'react-native';
+import { Platform, StyleSheet, Switch, Text, View } from 'react-native';
 
 import {
   BLE_MAX_ACCESSORIES,
+  DEFAULT_ANNOUNCEMENT_VOLUME,
   describeBindingTargets,
   describeBleDeviceStatus,
   describeBleReleaseTimeout,
@@ -14,16 +15,20 @@ import { BLE_BUTTON_PAIRING_MS } from '../ble/catalog';
 import { describeBleTarget, type BleTargetSelection } from '../ble/target';
 import { describePttButton, describePttDeviceKind, isChannelButton, ONBOARD_DEVICE_ID } from '../hardware/events';
 import type { PttButton } from '../hardware/events';
+import { formatLinearLevelDb, nudgeVolume } from '../protocol';
 import { session, useSessionStore } from '../session/store';
 import {
   SettingsActionRow,
+  SettingsButton,
   SettingsFootnote,
   SettingsHint,
   SettingsNavRow,
   SettingsRow,
   SettingsSection,
   useSettingsStyles,
+  useSettingsTheme,
 } from './settingsChrome';
+import { VolumeSlider } from './VolumeSlider';
 
 export function PttDevicesPage({
   onAddDevice,
@@ -66,23 +71,32 @@ export function PttDevicesPage({
         />
       </SettingsSection>
 
-      <SettingsSection title="Button behavior">
-        <View style={styles.row}>
-          <Text style={styles.rowLabel}>Short press locks</Text>
-          <Switch
-            value={store.bleShortPressLocks}
-            onValueChange={(value) => session.setBluetoothButtonShortPressLocks(value)}
-            trackColor={{ true: '#3DD6F5' }}
+      {Platform.OS === 'android' ? (
+        <SettingsSection title="USB accessories">
+          <View style={styles.row}>
+            <Text style={styles.rowLabel}>Use USB accessories automatically</Text>
+            <Switch
+              value={store.usbAccessoryAuto}
+              onValueChange={(value) => session.setUsbAccessoryAuto(value)}
+              trackColor={{ true: '#3DD6F5' }}
+            />
+          </View>
+          <SettingsHint
+            full="Known USB headsets (for example CM108 based) connect when plugged in and their audio is used; unplugging returns to your saved audio. Buttons: 1 PTT, 2 PTT 2 (target configurable), 3 channel +, 4 channel −. The LED lights while you are on program (PGM). Android may ask once to always open TalkToMe for the device: choose Always."
+            compact="Known USB headsets connect when plugged in. 1 PTT, 2 PTT 2, 3 channel +, 4 channel −. LED = PGM tally."
           />
-        </View>
+        </SettingsSection>
+      ) : null}
+
+      <SettingsSection title="Button behavior">
         <SettingsRow
           label="Release timeout"
           value={describeBleReleaseTimeout(store.bleReleaseTimeoutMs)}
           onPress={() => session.cycleBluetoothReleaseTimeout()}
         />
         <SettingsHint
-          full="If a PTT release is lost, TalkToMe closes the mic after this delay. Off never forces a release (disconnect still does). Tap to cycle 10s / 15s / 30s / 1 min / 2 min / Off."
-          compact="Closes the mic if a PTT release is lost. Tap to cycle timeout / Off."
+          full="Accessory buttons are always push-to-talk: talk while held, never locked. If a PTT release is lost, TalkToMe closes the mic after this delay. Off never forces a release (disconnect still does). Tap to cycle 10s / 15s / 30s / 1 min / 2 min / Off."
+          compact="Accessory PTT never locks. Closes the mic if a PTT release is lost. Tap to cycle timeout / Off."
         />
       </SettingsSection>
     </>
@@ -174,9 +188,11 @@ export function PttAddDevicePage({ onBound }: { onBound: () => void }) {
 export function PttDeviceDetailPage({
   deviceId,
   onDeleted,
+  onVolumeSliding,
 }: {
   deviceId: string;
   onDeleted: () => void;
+  onVolumeSliding: (active: boolean) => void;
 }) {
   const store = useSessionStore();
   const styles = useSettingsStyles();
@@ -220,6 +236,54 @@ export function PttDeviceDetailPage({
         )}
       </SettingsSection>
 
+      {hasChannel ? (
+        <SettingsSection title="Channel knob / up-down">
+          <View style={styles.row}>
+            <Text style={styles.rowLabel}>Change PTT 1 target</Text>
+            <Switch
+              accessibilityLabel="Change PTT 1 target"
+              value={binding.rotaryRetargetsPtt1 || binding.radioMode === true}
+              disabled={binding.radioMode === true}
+              onValueChange={(value) => session.setRotaryRetargetsPtt1(deviceId, value)}
+              trackColor={{ true: '#3DD6F5' }}
+            />
+          </View>
+          <View style={styles.row}>
+            <Text style={styles.rowLabel}>Radio mode</Text>
+            <Switch
+              accessibilityLabel="Radio mode"
+              value={binding.radioMode === true}
+              onValueChange={(value) => session.setRadioMode(deviceId, value)}
+              trackColor={{ true: '#3DD6F5' }}
+            />
+          </View>
+          <SettingsHint
+            full="Radio mode uses the channel knob to select the only PTT 1 target you hear. On Android, the volume keys adjust it on the talk screen. SOS always replies."
+            compact="Hear only PTT 1. On Android, +/− adjust its volume."
+          />
+          <View style={styles.row}>
+            <Text style={styles.rowLabel}>Announce selected target</Text>
+            <Switch
+              accessibilityLabel="Announce selected target"
+              value={binding.announceSelectedTarget === true}
+              onValueChange={(value) => session.setAnnounceSelectedTarget(deviceId, value)}
+              trackColor={{ true: '#3DD6F5' }}
+            />
+          </View>
+          <SettingsHint
+            full="Read out the target after the knob stops moving. Speaking takes priority. Uses the phone’s text-to-speech voice."
+            compact={Platform.OS === 'android' ? 'Uses an installed offline voice. PTT interrupts the announcement.' : 'Uses the system voice. PTT interrupts the announcement.'}
+          />
+          {binding.announceSelectedTarget ? (
+            <AnnouncementVolume
+              deviceId={deviceId}
+              volume={binding.announcementVolume ?? DEFAULT_ANNOUNCEMENT_VOLUME}
+              onSliding={onVolumeSliding}
+            />
+          ) : null}
+        </SettingsSection>
+      ) : null}
+
       {talkButtons.map((button) => (
         <TalkTargetSection
           key={`${deviceId}-${button}`}
@@ -228,23 +292,6 @@ export function PttDeviceDetailPage({
           candidates={candidates}
         />
       ))}
-
-      {hasChannel ? (
-        <SettingsSection title="Channel knob / up-down">
-          <View style={styles.row}>
-            <Text style={styles.rowLabel}>Change PTT 1 target</Text>
-            <Switch
-              value={binding.rotaryRetargetsPtt1}
-              onValueChange={(value) => session.setRotaryRetargetsPtt1(deviceId, value)}
-              trackColor={{ true: '#3DD6F5' }}
-            />
-          </View>
-          <SettingsHint
-            full="When this is on, the channel knob and up/down retarget PTT 1. Otherwise they do nothing. SOS always replies."
-            compact="Knob and up/down retarget PTT 1 when this is on. SOS always replies."
-          />
-        </SettingsSection>
-      ) : null}
 
       <SettingsSection>
         <SettingsActionRow
@@ -259,6 +306,50 @@ export function PttDeviceDetailPage({
     </>
   );
 }
+
+function AnnouncementVolume({
+  deviceId,
+  volume,
+  onSliding,
+}: {
+  deviceId: string;
+  volume: number;
+  onSliding: (active: boolean) => void;
+}) {
+  const { scheme, styles } = useSettingsTheme();
+  const setVolume = (level: number) => session.setAnnouncementVolume(deviceId, level);
+  const nudge = (direction: 1 | -1) => {
+    const current = useSessionStore.getState().bleBindings.find(binding => binding.id === deviceId);
+    setVolume(nudgeVolume(current?.announcementVolume ?? DEFAULT_ANNOUNCEMENT_VOLUME, direction));
+  };
+
+  return (
+    <>
+      <SettingsRow label="Announcement volume" value={formatLinearLevelDb(volume)} />
+      <View style={styles.sliderRow}>
+        <SettingsButton accessibilityLabel="Decrease announcement volume" onPress={() => nudge(-1)} style={volumeStyles.step}>
+          <Text style={styles.actionLabel}>−</Text>
+        </SettingsButton>
+        <VolumeSlider
+          accessibilityLabel="Announcement volume"
+          flex
+          light={scheme === 'light'}
+          logarithmic
+          value={volume}
+          onChange={setVolume}
+          onSliding={onSliding}
+        />
+        <SettingsButton accessibilityLabel="Increase announcement volume" onPress={() => nudge(1)} style={volumeStyles.step}>
+          <Text style={styles.actionLabel}>+</Text>
+        </SettingsButton>
+      </View>
+    </>
+  );
+}
+
+const volumeStyles = StyleSheet.create({
+  step: { width: 36, height: 40, alignItems: 'center', justifyContent: 'center' },
+});
 
 function TalkTargetSection({
   deviceId,

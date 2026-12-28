@@ -22,6 +22,7 @@ final class TalkToMeAudioSessionController {
   }
   private var routeSelectionDeadline: TimeInterval = 0
   private var cuePlayer: AVAudioPlayer?
+  private var targetSpeech: AVSpeechSynthesizer?
   var onRouteChange: (() -> Void)?
   var onHeadsetMuteChange: ((Bool) -> Void)?
   private var headsetMuteObserver: NSObjectProtocol?
@@ -124,6 +125,22 @@ final class TalkToMeAudioSessionController {
       player.play()
     }
     return true
+  }
+
+  func announceTarget(_ label: String, volume: Float) -> Bool {
+    guard activeProfile != "idle", !label.isEmpty else { return false }
+    let speech = targetSpeech ?? AVSpeechSynthesizer()
+    targetSpeech = speech
+    speech.stopSpeaking(at: .immediate)
+    speech.usesApplicationAudioSession = true
+    let utterance = AVSpeechUtterance(string: label)
+    utterance.volume = volume
+    speech.speak(utterance)
+    return true
+  }
+
+  func stopTargetAnnouncement() {
+    targetSpeech?.stopSpeaking(at: .immediate)
   }
 
   private func cueURL(_ name: String, fileExtension: String = "mp3") -> URL? {

@@ -33,6 +33,7 @@ export type SessionUiState = {
   leftHanded: boolean;
   lockMultipleTargets: boolean;
   tapToLock: boolean;
+  hardwarePttPageRequest: { targetKey: string } | null;
   targetAppearance: TargetAppearance;
   /** Empty string means Reply. A talk-target identity pins the bottom button. */
   mainButtonTargets: Record<string, string>;
@@ -114,7 +115,7 @@ export type SessionUiState = {
   bleBindings: BleDeviceBinding[];
   bleFocusedDeviceId: string;
   bleReleaseTimeoutMs: number;
-  bleShortPressLocks: boolean;
+  usbAccessoryAuto: boolean;
   bleTargetKind: 'reply' | 'target';
   bleTargetType: string;
   bleTargetId: string;
@@ -137,6 +138,7 @@ export const initialState: SessionUiState = {
   leftHanded: false,
   lockMultipleTargets: false,
   tapToLock: true,
+  hardwarePttPageRequest: null,
   targetAppearance: DEFAULT_TARGET_APPEARANCE,
   mainButtonTargets: {},
   airPodsTargets: {},
@@ -214,7 +216,7 @@ export const initialState: SessionUiState = {
   bleBindings: [],
   bleFocusedDeviceId: '',
   bleReleaseTimeoutMs: DEFAULT_BLE_RELEASE_TIMEOUT_MS,
-  bleShortPressLocks: true,
+  usbAccessoryAuto: false,
   bleTargetKind: 'reply',
   bleTargetType: '',
   bleTargetId: '',
@@ -246,10 +248,8 @@ export function bleSelectionFromState(state: SessionUiState): BleTargetSelection
 
 export function bleFieldsFromSelection(
   selection: BleTargetSelection,
-  shortPressLocks: boolean,
 ): Pick<
   SessionUiState,
-  | 'bleShortPressLocks'
   | 'bleTargetKind'
   | 'bleTargetType'
   | 'bleTargetId'
@@ -257,7 +257,6 @@ export function bleFieldsFromSelection(
 > {
   if (selection.kind === 'reply') {
     return {
-      bleShortPressLocks: shortPressLocks,
       bleTargetKind: 'reply',
       bleTargetType: '',
       bleTargetId: '',
@@ -265,7 +264,6 @@ export function bleFieldsFromSelection(
     };
   }
   return {
-    bleShortPressLocks: shortPressLocks,
     bleTargetKind: 'target',
     bleTargetType: selection.type,
     bleTargetId: String(selection.id),

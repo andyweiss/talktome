@@ -2,23 +2,27 @@ import { AppState, Platform, type AppStateStatus } from 'react-native';
 
 import {
   activateForIntercom,
+  announceTarget,
   playWatchReadyCue,
   audioSessionAvailable,
   deactivateAudioSession,
   reactivateForOutgoingTalkCapture,
+  scheduleNativeTargetAnnouncementDelay,
   setWebRTCAudioEnabled,
   startBackgroundKeepalive,
   stopBackgroundKeepalive,
+  stopTargetAnnouncement,
   subscribeHeadsetMute,
   syncHeadsetMute,
 } from '../audio/session';
+import { createTargetAnnouncements } from '../audio/targetAnnouncements';
 import {
   shouldOwnAudioSession,
   shouldReactivateCaptureForTalk,
   shouldStartBackgroundKeepalive,
   shouldTeardownAudioWhenNotOwningSession,
 } from '../audio/policy';
-import { subscribeAudioRoutes } from '../audio/routes';
+import { restoreSavedAudioRoute, selectAudioRoute, subscribeAudioRoutes, type AudioRouteSnapshot } from '../audio/routes';
 import { advertisedCapability } from '../background/capability';
 import { foregroundServiceMode, shouldRetryForegroundService } from '../background/fgs';
 import {
@@ -34,6 +38,7 @@ import { requestAndroidBlePermissions, requestAndroidSessionPermissions } from '
 import { BleButtonPolicy } from '../ble/button';
 import {
   aggregateBleKind,
+  DEFAULT_ANNOUNCEMENT_VOLUME,
   anyBleDeviceActive,
   bindingControlTarget,
   bindingTarget,
@@ -66,6 +71,7 @@ import { saveBlePreferences } from '../ble/preferences';
 import { BleReleaseWatchdog } from '../ble/watchdog';
 import {
   bleTalkCandidates,
+  bleTargetSelectionKey,
   describeBleTarget,
   resolveBleTalkTarget,
   type BleTargetSelection,
@@ -88,6 +94,8 @@ import {
   connectHardwareDevice,
   disconnectHardwareDevice,
   listBondedSerialDevices,
+  setAccessoryLed,
+  setUsbAccessoryAuto,
   startHardwarePairing,
   startPttHardware,
   subscribePttHardware,
@@ -95,8 +103,9 @@ import {
   type HardwareNativeEvent,
   type HardwareNativeState,
 } from '../hardware/native';
-import { nextTalkableTarget, selectionFromTalkTarget, talkableAtKnob } from '../hardware/rotary';
-import { talkTargetIdentity, type TalkTarget } from '../protocol';
+import { nextTalkableTarget, selectionFromTalkTarget, stepPttSelection, talkableAtKnob } from '../hardware/rotary';
+import { isCrosscallHardwareEvent, isRugGearChannelEvent } from '../hardware/intents';
+import { cameraTallyLabel, clampVolume, talkTargetIdentity, type TalkTarget } from '../protocol';
 import { sessionPresence, presenceNotification } from './presence';
 import {
   finishLiveActivityTalkAction,
@@ -121,13 +130,23 @@ import type { SessionController } from './sessionController';
 export class BackgroundCoordinator {
   private hardwareBound = false;
   private appStateSubscription: { remove: () => void } | null = null;
+  private readonly pttPressedTargets = new Map<string, TalkTarget>();
   private readonly blePolicies = new Map<string, BleButtonPolicy>();
   private readonly bleWatchdogs = new Map<string, BleReleaseWatchdog>();
   private readonly notifySessions = new Map<string, AccessoryNotifySession>();
   private readonly sppParsers = new Map<string, SppTokenParser>();
   private readonly eventDeduper = new PttEventDeduper();
+  private readonly targetAnnouncements = createTargetAnnouncements(
+    announceTarget,
+    stopTargetAnnouncement,
+    () => this.noteHardwareLog('Target announcement unavailable. Check the phone’s text-to-speech voice.'),
+    scheduleNativeTargetAnnouncementDelay,
+  );
   private hardwareLiveDevices: BleDeviceState[] = [];
   private unsubscribeHardware: (() => void) | null = null;
+  private unsubscribeTallyLed: (() => void) | null = null;
+  private usbAudioRouteActive = false;
+  private usbAccessoryConnected = false;
   private pairingTimer: ReturnType<typeof setTimeout> | null = null;
   private liveActivityActionScope = '';
   private liveActivityActionSerial = 0;
@@ -165,7 +184,7 @@ export class BackgroundCoordinator {
     const id = deviceId || state.bleFocusedDeviceId;
     if (!id) {
       useSessionStore.setState({
-        ...bleFieldsFromSelection(selection, state.bleShortPressLocks),
+        ...bleFieldsFromSelection(selection),
         statusMessage: `New accessories will talk to ${describeBleTarget(selection)}.`,
       });
       this.persistBlePreferences();
@@ -175,7 +194,7 @@ export class BackgroundCoordinator {
     useSessionStore.setState({
       bleBindings: bindings,
       bleFocusedDeviceId: id,
-      ...(button === 'ptt' ? bleFieldsFromSelection(selection, state.bleShortPressLocks) : {}),
+      ...(button === 'ptt' ? bleFieldsFromSelection(selection) : {}),
       statusMessage: `${this.accessoryLabel(id)} ${describePttButton(button)} set to ${describeBleTarget(selection)}.`,
     });
     this.persistBlePreferences();
@@ -195,14 +214,58 @@ export class BackgroundCoordinator {
     this.persistBlePreferences();
   }
 
-  setBluetoothButtonShortPressLocks(enabled: boolean): void {
+  setAnnounceSelectedTarget(deviceId: string, enabled: boolean): void {
+    const { bleBindings } = useSessionStore.getState();
+    if (!enabled) void this.targetAnnouncements.cancel();
     useSessionStore.setState({
-      bleShortPressLocks: enabled,
-      statusMessage: enabled
-        ? 'Bluetooth accessory short press now locks talk.'
-        : 'Bluetooth accessory short press lock disabled.',
+      bleBindings: bleBindings.map(binding =>
+        binding.id === deviceId ? { ...binding, announceSelectedTarget: enabled } : binding),
     });
     this.persistBlePreferences();
+  }
+
+  setAnnouncementVolume(deviceId: string, volume: number): void {
+    const level = clampVolume(volume);
+    const { bleBindings } = useSessionStore.getState();
+    const binding = bleBindings.find(item => item.id === deviceId);
+    if (!binding || (binding.announcementVolume ?? DEFAULT_ANNOUNCEMENT_VOLUME) === level) return;
+    void this.targetAnnouncements.cancel();
+    useSessionStore.setState({
+      bleBindings: bleBindings.map(item => item === binding ? { ...item, announcementVolume: level } : item),
+    });
+    this.persistBlePreferences();
+  }
+
+  setRadioMode(deviceId: string, enabled: boolean): void {
+    const { bleBindings } = useSessionStore.getState();
+    if (!bleBindings.some(binding => binding.id === deviceId)) return;
+    useSessionStore.setState({
+      bleBindings: bleBindings.map(binding => {
+        if (binding.id === deviceId) {
+          return { ...binding, radioMode: enabled };
+        }
+        return enabled && binding.radioMode ? { ...binding, radioMode: false } : binding;
+      }),
+    });
+    this.persistBlePreferences();
+  }
+
+  /** Settings switch: use known USB accessories (CM108 headsets) automatically. */
+  setUsbAccessoryAuto(enabled: boolean): void {
+    useSessionStore.setState({
+      usbAccessoryAuto: enabled,
+      statusMessage: enabled
+        ? 'USB accessories are used automatically when plugged in.'
+        : 'USB accessories are only used when added under Accessories.',
+    });
+    this.persistBlePreferences();
+    if (Platform.OS === 'android') {
+      void setUsbAccessoryAuto(enabled).then(() => {
+        if (enabled) {
+          void startPttHardware();
+        }
+      });
+    }
   }
 
   cycleBluetoothReleaseTimeout(): void {
@@ -225,7 +288,7 @@ export class BackgroundCoordinator {
     const target = bindingTarget(state.bleBindings, deviceId, bleSelectionFromState(state));
     useSessionStore.setState({
       bleFocusedDeviceId: deviceId,
-      ...bleFieldsFromSelection(target, state.bleShortPressLocks),
+      ...bleFieldsFromSelection(target),
     });
   }
 
@@ -376,11 +439,13 @@ export class BackgroundCoordinator {
   }
 
   resetBleAccessorySession(): void {
+    void this.targetAnnouncements.cancel();
     for (const watchdog of this.bleWatchdogs.values()) {
       watchdog.clear();
     }
     this.bleWatchdogs.clear();
     this.blePolicies.clear();
+    this.pttPressedTargets.clear();
     this.notifySessions.clear();
     this.sppParsers.clear();
     this.eventDeduper.reset();
@@ -475,7 +540,14 @@ export class BackgroundCoordinator {
     this.c.mediaCoordinator.publishAudioDevices();
     subscribeAudioRoutes((snapshot) => {
       this.c.mediaCoordinator.publishAudioDevices(snapshot);
+      void this.followUsbAudioRoute(snapshot);
       if (Platform.OS === 'ios') this.syncHeadsetTalkState();
+    });
+    this.unsubscribeTallyLed?.();
+    this.unsubscribeTallyLed = useSessionStore.subscribe((state, previous) => {
+      if (state.cameraTally !== previous.cameraTally) {
+        this.syncTallyLed();
+      }
     });
     if (Platform.OS === 'ios') {
       useSessionStore.subscribe((state, previous) => {
@@ -561,7 +633,7 @@ export class BackgroundCoordinator {
       bleDevices: devices,
       bleBindings: bindings,
       bleFocusedDeviceId: focused,
-      ...bleFieldsFromSelection(focusedTarget, previous.bleShortPressLocks),
+      ...bleFieldsFromSelection(focusedTarget),
     });
     if (bindings !== previous.bleBindings && JSON.stringify(bindings) !== JSON.stringify(previous.bleBindings)) {
       this.persistBlePreferences();
@@ -691,6 +763,14 @@ export class BackgroundCoordinator {
   }
 
   private publishHardwareState(state: HardwareNativeState): void {
+    const usbConnected = (state.devices ?? []).some(
+      (device) => device.kind === 'usb' && device.status === 'connected',
+    );
+    if (usbConnected && !this.usbAccessoryConnected) {
+      // A USB accessory just (re)connected: show the current tally on its LED.
+      setTimeout(() => this.syncTallyLed(), 300);
+    }
+    this.usbAccessoryConnected = usbConnected;
     this.hardwareLiveDevices = (state.devices ?? []).map((device) => ({
       id: device.id,
       kind:
@@ -718,6 +798,7 @@ export class BackgroundCoordinator {
     if (Platform.OS !== 'android') {
       return;
     }
+    await setUsbAccessoryAuto(useSessionStore.getState().usbAccessoryAuto);
     await startPttHardware();
     const saved = useSessionStore.getState().bleBindings.filter((item) => item.kind === 'spp' || item.kind === 'usb');
     for (const binding of saved) {
@@ -738,6 +819,29 @@ export class BackgroundCoordinator {
     );
     const state = useSessionStore.getState();
     const bound = state.bleBindings.some((item) => item.id === deviceId);
+    if (!bound && kind === 'onboard' && (isCrosscallHardwareEvent(event.raw) || isRugGearChannelEvent(event.raw))) {
+      // Bind synchronously so a quick key-up cannot overtake the first press.
+      useSessionStore.setState({ bleBindings: upsertBleDeviceBinding(state.bleBindings, {
+        id: deviceId, name: event.deviceName || 'This phone', kind, rotaryRetargetsPtt1: true,
+      }) });
+      this.persistBlePreferences();
+      this.applyBoundEvent({ ...event, deviceId }, kind);
+      return;
+    }
+    if (!bound && kind === 'usb' && state.usbAccessoryAuto && Platform.OS === 'android') {
+      // "Use USB accessories automatically": a known accessory that pressed a button is
+      // bound with the default layout (PTT 1, PTT 2, channel +/-). Bound synchronously so
+      // a quick key-up cannot overtake the first press.
+      const name = event.deviceName?.trim() || 'USB accessory';
+      useSessionStore.setState({
+        bleBindings: upsertBleDeviceBinding(state.bleBindings, { id: deviceId, name, kind }),
+        bleFocusedDeviceId: deviceId,
+        statusMessage: `Added ${name}.`,
+      });
+      this.persistBlePreferences();
+      this.applyBoundEvent({ ...event, deviceId }, kind);
+      return;
+    }
     if (state.blePairingActive && !bound) {
       void this.completeButtonPairing(deviceId, {
         kind,
@@ -779,7 +883,7 @@ export class BackgroundCoordinator {
       if (event.pressed === false) {
         return;
       }
-      this.handleChannelStep(deviceId, event.button === 'channelUp' ? 1 : -1);
+      this.handleChannelStep(deviceId, event.button === 'channelUp' ? 1 : -1, isCrosscallHardwareEvent(event.raw));
       return;
     }
     if (event.button === 'setChannel') {
@@ -787,14 +891,20 @@ export class BackgroundCoordinator {
     }
   }
 
-  private handleChannelStep(deviceId: string, delta: number): void {
+  private handleChannelStep(deviceId: string, delta: number, fromCrosscall: boolean): void {
+    if (this.c.talk.hasMomentaryHold()) return;
     const state = useSessionStore.getState();
     const binding = state.bleBindings.find((item) => item.id === deviceId);
-    if (!binding?.rotaryRetargetsPtt1) {
+    if (!binding || (!binding.rotaryRetargetsPtt1 && !binding.radioMode)) {
       this.noteHardwareLog('Channel step ignored (enable “Change PTT 1 target”).');
       return;
     }
     const candidates = bleTalkCandidates(state.targets);
+    if (fromCrosscall) {
+      const selection = stepPttSelection(candidates, bindingControlTarget(binding, 'ptt'), delta);
+      if (selection) this.applyRotarySelection(selection, deviceId);
+      return;
+    }
     const current = resolveBleTalkTarget({
       selection: bindingControlTarget(binding, 'ptt'),
       replyTarget: state.replyTarget,
@@ -804,10 +914,11 @@ export class BackgroundCoordinator {
     if (!next) {
       return;
     }
-    this.setBluetoothButtonTarget(selectionFromTalkTarget(next), deviceId, 'ptt');
+    this.applyRotarySelection(selectionFromTalkTarget(next), deviceId);
   }
 
   private handleChannelSet(deviceId: string, position: number): void {
+    if (this.c.talk.hasMomentaryHold()) return;
     const state = useSessionStore.getState();
     const candidates = bleTalkCandidates(state.targets);
     const next = talkableAtKnob(candidates, position);
@@ -815,11 +926,36 @@ export class BackgroundCoordinator {
       return;
     }
     const binding = state.bleBindings.find((item) => item.id === deviceId);
-    if (!binding?.rotaryRetargetsPtt1) {
+    if (!binding || (!binding.rotaryRetargetsPtt1 && !binding.radioMode)) {
       this.noteHardwareLog('Channel knob ignored (enable “Change PTT 1 target”).');
       return;
     }
-    this.setBluetoothButtonTarget(selectionFromTalkTarget(next), deviceId, 'ptt');
+    this.applyRotarySelection(selectionFromTalkTarget(next), deviceId);
+  }
+
+  private applyRotarySelection(selection: BleTargetSelection, deviceId: string): void {
+    const previous = useSessionStore.getState();
+    const binding = previous.bleBindings.find(item => item.id === deviceId);
+    const selectionKey = bleTargetSelectionKey(selection);
+    const changed = selectionKey !== bleTargetSelectionKey(bindingControlTarget(binding));
+
+    this.setBluetoothButtonTarget(selection, deviceId, 'ptt');
+    const state = useSessionStore.getState();
+    const target = resolveBleTalkTarget({ ...state, selection });
+    if (!target) return;
+    useSessionStore.setState({ hardwarePttPageRequest: { targetKey: talkTargetIdentity(target) } });
+    if (!changed || !binding?.announceSelectedTarget || state.talking || state.talkLocked) return;
+
+    const volume = binding.announcementVolume ?? DEFAULT_ANNOUNCEMENT_VOLUME;
+    this.targetAnnouncements.schedule(target.label, volume, () => {
+      const current = useSessionStore.getState();
+      const device = current.bleBindings.find(item => item.id === deviceId);
+      return current.operatorReady && current.status === 'ready' &&
+        current.productionId === state.productionId && current.activeProfileId === state.activeProfileId &&
+        !current.talking && !current.talkLocked && !this.c.talk.hasMomentaryHold() &&
+        device?.announceSelectedTarget === true &&
+        bleTargetSelectionKey(bindingControlTarget(device)) === selectionKey;
+    });
   }
 
   private forceBleRelease(deviceId?: string): void {
@@ -971,7 +1107,11 @@ export class BackgroundCoordinator {
       button === 'sos'
         ? { kind: 'reply' as const }
         : bindingTarget(state.bleBindings, deviceId, bleSelectionFromState(state), button);
-    const target = resolveBleTalkTarget({
+    const inputKey = `hardware:${deviceId}:${button}`;
+    const previousTarget = this.pttPressedTargets.get(inputKey);
+    if (!pressed) this.pttPressedTargets.delete(inputKey);
+    if (!pressed && !previousTarget) return;
+    const target = previousTarget ?? resolveBleTalkTarget({
       selection,
       replyTarget: state.replyTarget,
       targets: state.targets,
@@ -982,26 +1122,22 @@ export class BackgroundCoordinator {
       });
       return;
     }
+    if (pressed) this.pttPressedTargets.set(inputKey, target);
     const action = this.policyFor(deviceId, button).handle(pressed, {
-      shortPressLocks: state.bleShortPressLocks,
       lockedToTarget: state.talkLocked && state.lockedTargetKeys.includes(talkTargetIdentity(target)),
     });
     if (!action) {
       return;
     }
     if (action === 'startTalk') {
-      await this.c.talk.pressTalk(target);
-      return;
-    }
-    if (action === 'lockTalk') {
-      await this.c.talk.lockTalk(target);
+      await this.c.talk.pressTalk(target, inputKey);
       return;
     }
     if (action === 'unlockTalk') {
       await this.c.talk.unlockTalk(target);
       return;
     }
-    await this.c.talk.releaseTalk(target);
+    await this.c.talk.releaseTalk(undefined, inputKey);
   }
 
   private async handleBleButton(deviceId: string, pressed: boolean): Promise<void> {
@@ -1283,6 +1419,8 @@ export class BackgroundCoordinator {
   }
 
   async prepareAudioForTalk(): Promise<void> {
+    const announcement = this.targetAnnouncements.cancel();
+    if (announcement) await announcement;
     const state = useSessionStore.getState();
     const ownsSession = shouldOwnAudioSession({
       platform: Platform.OS,
@@ -1311,6 +1449,8 @@ export class BackgroundCoordinator {
   }
 
   async teardownAudioSession(): Promise<void> {
+    const announcement = this.targetAnnouncements.cancel();
+    if (announcement) await announcement;
     try {
       await stopBackgroundKeepalive();
     } catch {
@@ -1345,13 +1485,44 @@ export class BackgroundCoordinator {
     }).reason;
   }
 
+  /**
+   * With "Use USB accessories automatically" on, a USB headset's audio route becomes the
+   * output while it is plugged in and the saved route returns when it is unplugged.
+   */
+  private async followUsbAudioRoute(snapshot: AudioRouteSnapshot): Promise<void> {
+    if (Platform.OS !== 'android' || !useSessionStore.getState().usbAccessoryAuto) {
+      this.usbAudioRouteActive = false;
+      return;
+    }
+    const usb = snapshot.routes.find((route) => route.kind === 'usb');
+    if (usb && !this.usbAudioRouteActive) {
+      this.usbAudioRouteActive = true;
+      if (!usb.selected) {
+        this.c.mediaCoordinator.publishAudioDevices(await selectAudioRoute(usb.id));
+      }
+    } else if (!usb && this.usbAudioRouteActive) {
+      this.usbAudioRouteActive = false;
+      const saved = useSessionStore.getState().operatorAudio.audioRouteId;
+      this.c.mediaCoordinator.publishAudioDevices(await restoreSavedAudioRoute(saved));
+    }
+  }
+
+  /** Tally LED on a connected USB accessory: lit while this operator is on program (PGM). */
+  private syncTallyLed(): void {
+    if (Platform.OS !== 'android') {
+      return;
+    }
+    const on = cameraTallyLabel(useSessionStore.getState().cameraTally) === 'PGM';
+    void setAccessoryLed(on);
+  }
+
   private persistBlePreferences(): void {
     const state = useSessionStore.getState();
     void saveBlePreferences({
-      shortPressLocksTalk: state.bleShortPressLocks,
       releaseTimeoutMs: state.bleReleaseTimeoutMs,
       target: bleSelectionFromState(state),
       devices: state.bleBindings,
+      usbAccessoryAuto: state.usbAccessoryAuto,
     });
   }
 }

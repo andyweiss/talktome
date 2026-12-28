@@ -12,6 +12,7 @@ type Props = {
   level: number;
   muted: boolean;
   embedded?: boolean;
+  compact?: boolean;
   fader?: boolean;
   onNudge: (direction: 1 | -1) => void;
   onChange?: (level: number) => void;
@@ -25,6 +26,7 @@ export function VolumeOverlay({
   level,
   muted,
   embedded = false,
+  compact = false,
   fader = false,
   onNudge,
   onChange,
@@ -39,36 +41,36 @@ export function VolumeOverlay({
   const sheet = (
     <View style={[styles.backdrop, embedded && styles.embedded]}>
       <Pressable style={StyleSheet.absoluteFill} onPress={onClose} accessibilityLabel="Close volume" />
-      <View style={styles.sheet}>
-        <Text style={styles.title} numberOfLines={1}>
+      <View style={[styles.sheet, compact && styles.sheetCompact]}>
+        <Text style={[styles.title, compact && styles.titleCompact]} numberOfLines={1}>
           {title}
         </Text>
-        <VolumeRing level={level} muted={muted} accessibilityLabel={readout} />
-        <Text style={[styles.db, muted && styles.mutedText]}>{readout}</Text>
+        {!compact ? <VolumeRing level={level} muted={muted} accessibilityLabel={readout} /> : null}
+        <Text style={[styles.db, compact && styles.dbCompact, muted && styles.mutedText]}>{readout}</Text>
         {fader && onChange ? (
           <View style={styles.fader}>
             <VolumeSlider value={level} disabled={muted} onChange={onChange} flex logarithmic />
           </View>
         ) : (
           <View style={styles.steppers}>
-            <NudgeButton accessibilityLabel="Quieter" onNudge={() => onNudge(-1)} style={styles.step} textStyle={styles.stepText}>
-              {'−'}
-            </NudgeButton>
-            <NudgeButton accessibilityLabel="Louder" onNudge={() => onNudge(1)} style={styles.step} textStyle={styles.stepText}>
-              {'+'}
-            </NudgeButton>
+            <NudgeButton accessibilityLabel="Quieter" direction={-1} onNudge={() => onNudge(-1)}
+              style={[styles.step, compact && styles.stepCompact]} symbolSize={compact ? 14 : 22} />
+            <NudgeButton accessibilityLabel="Louder" direction={1} onNudge={() => onNudge(1)}
+              style={[styles.step, compact && styles.stepCompact]} symbolSize={compact ? 14 : 22} />
           </View>
         )}
         <Pressable
           accessibilityRole="button"
           accessibilityLabel={muted ? 'Unmute' : 'Mute'}
           onPress={onToggleMute}
-          style={[styles.mute, muted && styles.muteOn]}
+          style={[styles.mute, compact && styles.buttonCompact, muted && styles.muteOn]}
         >
-          <Text style={[styles.muteText, muted && styles.muteOnText]}>{muted ? 'Unmute' : 'Mute'}</Text>
+          <Text style={[styles.muteText, compact && styles.buttonTextCompact, muted && styles.muteOnText]}>
+            {muted ? 'Unmute' : 'Mute'}
+          </Text>
         </Pressable>
-        <Pressable accessibilityRole="button" onPress={onClose} style={styles.done}>
-          <Text style={styles.doneText}>Done</Text>
+        <Pressable accessibilityRole="button" onPress={onClose} style={[styles.done, compact && styles.buttonCompact]}>
+          <Text style={[styles.doneText, compact && styles.buttonTextCompact]}>Done</Text>
         </Pressable>
       </View>
     </View>
@@ -110,6 +112,12 @@ const styles = StyleSheet.create({
     zIndex: 1,
     elevation: 2,
   },
+  sheetCompact: { paddingTop: 6, paddingBottom: 6, gap: 4 },
+  titleCompact: { fontSize: 15 },
+  dbCompact: { fontSize: 16 },
+  stepCompact: { width: 54, height: 32, borderRadius: 9 },
+  buttonCompact: { minHeight: 28, borderRadius: 9 },
+  buttonTextCompact: { fontSize: 14 },
   title: {
     color: colors.text,
     fontSize: 18,
@@ -144,12 +152,6 @@ const styles = StyleSheet.create({
     borderColor: 'rgba(61,214,245,0.4)',
     alignItems: 'center',
     justifyContent: 'center',
-  },
-  stepText: {
-    color: colors.text,
-    fontSize: 32,
-    fontWeight: '600',
-    marginTop: -2,
   },
   mute: {
     alignSelf: 'stretch',

@@ -1,5 +1,17 @@
 import { talkTargetIdentity, type TalkTarget } from '../protocol';
-import type { BleTargetSelection } from '../ble/target';
+import { bleTargetSelectionKey, type BleTargetSelection } from '../ble/target';
+
+/** Follow the displayed talk cards. Reply has its own button and no card position. */
+export function stepPttSelection(
+  candidates: readonly TalkTarget[],
+  current: BleTargetSelection,
+  delta: number,
+): BleTargetSelection | null {
+  const key = bleTargetSelectionKey(current);
+  const selected = candidates.find(target => talkTargetIdentity(target) === key);
+  const next = nextTalkableTarget(candidates, selected, delta);
+  return next ? selectionFromTalkTarget(next) : null;
+}
 
 export function nextTalkableTarget(
   candidates: readonly TalkTarget[],

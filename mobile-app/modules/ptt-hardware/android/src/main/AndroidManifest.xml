@@ -5,4 +5,26 @@
   <uses-feature
     android:name="android.hardware.usb.host"
     android:required="false" />
+  <application>
+    <activity
+      android:name=".UsbAttachActivity"
+      android:enabled="false"
+      android:exported="true"
+      android:excludeFromRecents="true"
+      android:noHistory="true"
+      android:theme="@android:style/Theme.Translucent.NoTitleBar">
+      <intent-filter>
+        <action android:name="android.hardware.usb.action.USB_DEVICE_ATTACHED" />
+      </intent-filter>
+      <meta-data
+        android:name="android.hardware.usb.action.USB_DEVICE_ATTACHED"
+        android:resource="@xml/cm108_device_filter" />
+    </activity>
+    <receiver android:name=".CrosscallPttDiscoveryReceiver" android:exported="true">
+      <intent-filter>
+        <action android:name="android.intent.action.FUNCTION_KEY_DOWN_PRESSED" />
+        <action android:name="android.intent.action.FUNCTION_KEY1_DOWN_PRESSED" />
+      </intent-filter>
+    </receiver>
+  </application>
 </manifest>

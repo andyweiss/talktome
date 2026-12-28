@@ -45,6 +45,8 @@ export type BondedSerialDevice = {
 
 type NativePttHardware = {
   isAvailable?: () => boolean;
+  isKeypadOnly?: () => boolean;
+  focusOperatorTarget?: (nativeId: string) => void;
   getState?: () => HardwareNativeState;
   start?: (intentCatalogJson?: string) => Promise<HardwareNativeState>;
   stop?: () => Promise<HardwareNativeState>;
@@ -54,6 +56,8 @@ type NativePttHardware = {
   connectDevice?: (deviceId: string) => Promise<HardwareNativeState>;
   disconnectDevice?: (deviceId?: string) => Promise<HardwareNativeState>;
   listBondedSerial?: () => BondedSerialDevice[];
+  setUsbAccessoryAuto?: (enabled: boolean) => Promise<boolean>;
+  setAccessoryLed?: (on: boolean) => Promise<boolean>;
   addListener?: {
     (eventName: 'onEvent', listener: (event: HardwareNativeEvent) => void): { remove: () => void };
     (eventName: 'onBytes', listener: (event: HardwareBytesEvent) => void): { remove: () => void };
@@ -79,6 +83,14 @@ function loadNative(): NativePttHardware | null {
     cached = null;
   }
   return cached;
+}
+
+export function isKeypadOnlyDevice(): boolean {
+  return loadNative()?.isKeypadOnly?.() === true;
+}
+
+export function focusOperatorTarget(nativeId: string): void {
+  loadNative()?.focusOperatorTarget?.(nativeId);
 }
 
 export function pttHardwareAvailable(): boolean {
@@ -173,6 +185,24 @@ export async function disconnectHardwareDevice(deviceId?: string): Promise<Hardw
     return await native.disconnectDevice(deviceId ?? '');
   } catch {
     return pttHardwareState();
+  }
+}
+
+/** Android: connect known USB accessories (e.g. CM108 headsets) automatically on plug-in. */
+export async function setUsbAccessoryAuto(enabled: boolean): Promise<void> {
+  try {
+    await loadNative()?.setUsbAccessoryAuto?.(enabled);
+  } catch {
+    // Best effort; the accessory simply stays manual.
+  }
+}
+
+/** Tally LED on the connected USB accessory. Resolves false when none accepted it. */
+export async function setAccessoryLed(on: boolean): Promise<boolean> {
+  try {
+    return (await loadNative()?.setAccessoryLed?.(on)) === true;
+  } catch {
+    return false;
   }
 }
 

@@ -7,6 +7,7 @@ import {
   CARD_MIN_HEIGHT,
   CARD_PREFERRED_HEIGHT,
   COLLAPSED_HEADER_HEIGHT,
+  COMPACT_REPLY_HEIGHT,
   HEADER_PEEK_CARD_HEIGHT,
   chunkTargets,
   estimateTargetListHeight,
@@ -23,6 +24,27 @@ import {
 } from './layers';
 
 describe('target layers', () => {
+  it.each([[320, 240, 130, 4], [320, 184, 146, 4], [480, 320, 192, 5], [240, 320, 166, 4]])(
+    'fits compact cards without overflow at %i × %i dp',
+    (width, height, availableHeight, expectedRows) => {
+      const compact = operatorLayout({ width, height, availableHeight, compact: true, fontScale: 1 });
+      const largeText = operatorLayout({ width, height, availableHeight, compact: true, fontScale: 1.5 });
+      expect(compact.columns).toBe(1);
+      expect(compact.rows).toBe(expectedRows);
+      expect(compact.cardHeight).toBeGreaterThanOrEqual(24);
+      expect(compact.rows * compact.cardHeight + (compact.rows - 1) * compact.gap).toBeLessThanOrEqual(availableHeight);
+      expect(largeText.cardHeight).toBeGreaterThanOrEqual(33);
+      expect(largeText.rows).toBeLessThanOrEqual(compact.rows);
+    },
+  );
+
+  it.each([280, 310])('fills %i dp on the RG440 with five taller cards', (availableHeight) => {
+    const layout = operatorLayout({ width: 320, height: 427, availableHeight, compact: true });
+    expect(layout.layerSize).toBe(5);
+    expect(layout.cardHeight).toBeGreaterThan(COMPACT_REPLY_HEIGHT);
+    expect(layout.rows * layout.cardHeight + (layout.rows - 1) * layout.gap).toBeCloseTo(availableHeight);
+  });
+
   it('fits 8 portrait rows on an iPhone-sized screen', () => {
     const layout = operatorLayout({ width: 390, height: 844 });
     expect(layout.columns).toBe(1);
