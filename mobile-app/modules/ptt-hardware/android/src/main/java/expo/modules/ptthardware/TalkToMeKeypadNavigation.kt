@@ -145,6 +145,8 @@ private class WindowKeys(private val root: View) {
             heldTalk = target
             return true
           }
+          // Talk not available right now: consume OK so it cannot become a tap (and a lock).
+          if (target != null) return true
         }
         KeyEvent.KEYCODE_CALL, KeyEvent.KEYCODE_MENU, KeyEvent.KEYCODE_SOFT_LEFT -> {
           if (!TalkToMeKeypadNavigation.isKeypadOnly()) return false
@@ -284,6 +286,9 @@ private class WindowKeys(private val root: View) {
       KeyEvent.ACTION_DOWN -> {
         if (press != null) return true
         if (event.repeatCount > 0 || focused == null || focused is TalkToMeKeyboardView) return false
+        // A talk button is only ever held via TalkDown/TalkUp. A simulated touch would be a short
+        // tap, and tap-to-lock would latch the mic from a hardware key. Swallow OK instead.
+        if (focused.nativeId()?.startsWith("operator-talk:") == true) return true
         // Focus left behind under the sheet: a touch there would land on the sheet instead.
         val scope = focusScope() ?: return false
         if (!focused.isDescendantOf(scope)) return false

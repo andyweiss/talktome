@@ -9,7 +9,6 @@ export { decodeHm10Byte, decodeZelloTwoByte } from '../hardware/codecs';
 
 export const BLE_BUTTON_SERVICE_UUID = 'FFE0';
 export const BLE_BUTTON_CHARACTERISTIC_UUID = 'FFE1';
-export const BLE_SHORT_PRESS_LOCK_MS = 250;
 export const BLE_RELEASE_WATCHDOG_MS = 30_000;
 /** How long Add device listens for a known PTT notify. */
 export const BLE_BUTTON_PAIRING_MS = 20_000;

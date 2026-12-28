@@ -168,7 +168,7 @@ export class BackgroundCoordinator {
     const id = deviceId || state.bleFocusedDeviceId;
     if (!id) {
       useSessionStore.setState({
-        ...bleFieldsFromSelection(selection, state.bleShortPressLocks),
+        ...bleFieldsFromSelection(selection),
         statusMessage: `New accessories will talk to ${describeBleTarget(selection)}.`,
       });
       this.persistBlePreferences();
@@ -178,7 +178,7 @@ export class BackgroundCoordinator {
     useSessionStore.setState({
       bleBindings: bindings,
       bleFocusedDeviceId: id,
-      ...(button === 'ptt' ? bleFieldsFromSelection(selection, state.bleShortPressLocks) : {}),
+      ...(button === 'ptt' ? bleFieldsFromSelection(selection) : {}),
       statusMessage: `${this.accessoryLabel(id)} ${describePttButton(button)} set to ${describeBleTarget(selection)}.`,
     });
     this.persistBlePreferences();
@@ -252,16 +252,6 @@ export class BackgroundCoordinator {
     }
   }
 
-  setBluetoothButtonShortPressLocks(enabled: boolean): void {
-    useSessionStore.setState({
-      bleShortPressLocks: enabled,
-      statusMessage: enabled
-        ? 'Bluetooth accessory short press now locks talk.'
-        : 'Bluetooth accessory short press lock disabled.',
-    });
-    this.persistBlePreferences();
-  }
-
   cycleBluetoothReleaseTimeout(): void {
     const next = nextBleReleaseTimeoutMs(useSessionStore.getState().bleReleaseTimeoutMs);
     for (const watchdog of this.bleWatchdogs.values()) {
@@ -282,7 +272,7 @@ export class BackgroundCoordinator {
     const target = bindingTarget(state.bleBindings, deviceId, bleSelectionFromState(state));
     useSessionStore.setState({
       bleFocusedDeviceId: deviceId,
-      ...bleFieldsFromSelection(target, state.bleShortPressLocks),
+      ...bleFieldsFromSelection(target),
     });
   }
 
@@ -594,7 +584,7 @@ export class BackgroundCoordinator {
       bleDevices: devices,
       bleBindings: bindings,
       bleFocusedDeviceId: focused,
-      ...bleFieldsFromSelection(focusedTarget, previous.bleShortPressLocks),
+      ...bleFieldsFromSelection(focusedTarget),
     });
     if (bindings !== previous.bleBindings && JSON.stringify(bindings) !== JSON.stringify(previous.bleBindings)) {
       this.persistBlePreferences();
@@ -1085,7 +1075,6 @@ export class BackgroundCoordinator {
     }
     if (pressed) this.pttPressedTargets.set(inputKey, target);
     const action = this.policyFor(deviceId, button).handle(pressed, {
-      shortPressLocks: state.bleShortPressLocks,
       lockedToTarget: state.talkLocked && state.lockedTargetKeys.includes(talkTargetIdentity(target)),
     });
     if (!action) {
@@ -1093,11 +1082,6 @@ export class BackgroundCoordinator {
     }
     if (action === 'startTalk') {
       await this.c.talk.pressTalk(target, inputKey);
-      return;
-    }
-    if (action === 'lockTalk') {
-      await this.c.talk.lockTalk(target);
-      await this.c.talk.releaseTalk(undefined, inputKey);
       return;
     }
     if (action === 'unlockTalk') {
@@ -1418,7 +1402,6 @@ export class BackgroundCoordinator {
   private persistBlePreferences(): void {
     const state = useSessionStore.getState();
     void saveBlePreferences({
-      shortPressLocksTalk: state.bleShortPressLocks,
       releaseTimeoutMs: state.bleReleaseTimeoutMs,
       target: bleSelectionFromState(state),
       devices: state.bleBindings,

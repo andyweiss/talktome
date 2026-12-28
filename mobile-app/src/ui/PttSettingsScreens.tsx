@@ -89,22 +89,14 @@ export function PttDevicesPage({
       ) : null}
 
       <SettingsSection title="Button behavior">
-        <View style={styles.row}>
-          <Text style={styles.rowLabel}>Short press locks</Text>
-          <Switch
-            value={store.bleShortPressLocks}
-            onValueChange={(value) => session.setBluetoothButtonShortPressLocks(value)}
-            trackColor={{ true: '#3DD6F5' }}
-          />
-        </View>
         <SettingsRow
           label="Release timeout"
           value={describeBleReleaseTimeout(store.bleReleaseTimeoutMs)}
           onPress={() => session.cycleBluetoothReleaseTimeout()}
         />
         <SettingsHint
-          full="If a PTT release is lost, TalkToMe closes the mic after this delay. Off never forces a release (disconnect still does). Tap to cycle 10s / 15s / 30s / 1 min / 2 min / Off."
-          compact="Closes the mic if a PTT release is lost. Tap to cycle timeout / Off."
+          full="Accessory buttons are always push-to-talk: talk while held, never locked. If a PTT release is lost, TalkToMe closes the mic after this delay. Off never forces a release (disconnect still does). Tap to cycle 10s / 15s / 30s / 1 min / 2 min / Off."
+          compact="Accessory PTT never locks. Closes the mic if a PTT release is lost. Tap to cycle timeout / Off."
         />
       </SettingsSection>
     </>

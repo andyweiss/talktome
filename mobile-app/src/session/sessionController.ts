@@ -233,7 +233,7 @@ export class SessionController {
       conferenceListen,
       operatorAudio: resolveOperatorAudio(operatorAudioOverrides),
       ...this.mediaCoordinator.audioDeviceFields(),
-      ...bleFieldsFromSelection(blePreferences.target, blePreferences.shortPressLocksTalk),
+      ...bleFieldsFromSelection(blePreferences.target),
       bleBindings: blePreferences.devices,
       bleFocusedDeviceId: blePreferences.devices[0]?.id ?? '',
       bleReleaseTimeoutMs: blePreferences.releaseTimeoutMs,
@@ -767,7 +767,6 @@ export class SessionController {
       bleBindings: next.bleBindings,
       bleFocusedDeviceId: next.bleFocusedDeviceId,
       bleReleaseTimeoutMs: next.bleReleaseTimeoutMs,
-      bleShortPressLocks: next.bleShortPressLocks,
       usbAccessoryAuto: next.usbAccessoryAuto,
       bleTargetKind: next.bleTargetKind,
       bleTargetType: next.bleTargetType,
@@ -1503,10 +1502,6 @@ export class SessionController {
 
   setRadioMode(deviceId: string, enabled: boolean): void {
     this.background.setRadioMode(deviceId, enabled);
-  }
-
-  setBluetoothButtonShortPressLocks(enabled: boolean): void {
-    this.background.setBluetoothButtonShortPressLocks(enabled);
   }
 
   cycleBluetoothReleaseTimeout(): void {

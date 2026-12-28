@@ -2,52 +2,34 @@ import { describe, expect, it } from 'vitest';
 
 import { BleButtonPolicy } from './button';
 
-const shortLock = { shortPressLocks: true };
-
 describe('BleButtonPolicy', () => {
   it('ignores duplicate press events', () => {
     const policy = new BleButtonPolicy();
-    expect(policy.handle(true, shortLock, 1000)).toBe('startTalk');
-    expect(policy.handle(true, shortLock, 1010)).toBeNull();
+    expect(policy.handle(true)).toBe('startTalk');
+    expect(policy.handle(true)).toBeNull();
   });
 
-  it('locks a short press and releases a long one', () => {
-    const shortPress = new BleButtonPolicy();
-    expect(shortPress.handle(true, shortLock, 1000)).toBe('startTalk');
-    expect(shortPress.handle(false, shortLock, 1200)).toBe('lockTalk');
-
-    const longPress = new BleButtonPolicy();
-    expect(longPress.handle(true, shortLock, 1000)).toBe('startTalk');
-    expect(longPress.handle(false, shortLock, 1400)).toBe('stopTalk');
-  });
-
-  it('unlocks on a second short press instead of locking again', () => {
+  it('never locks: short taps and rapid double taps are momentary', () => {
     const policy = new BleButtonPolicy();
-    expect(policy.handle(true, shortLock, 1000)).toBe('startTalk');
-    expect(policy.handle(false, shortLock, 1200)).toBe('lockTalk');
-
-    expect(policy.handle(true, { shortPressLocks: true, lockedToTarget: true }, 2000)).toBeNull();
-    expect(policy.handle(false, { shortPressLocks: true, lockedToTarget: true }, 2100)).toBe(
-      'unlockTalk',
-    );
-
-    expect(policy.handle(true, shortLock, 3000)).toBe('startTalk');
-    expect(policy.handle(false, shortLock, 3120)).toBe('lockTalk');
+    for (let i = 0; i < 3; i++) {
+      expect(policy.handle(true)).toBe('startTalk');
+      expect(policy.handle(false)).toBe('stopTalk');
+    }
   });
 
-  it('unlocks a locked target on long release as well', () => {
+  it('a press on a target locked from the screen only unlocks it', () => {
     const policy = new BleButtonPolicy();
-    expect(policy.handle(true, { shortPressLocks: true, lockedToTarget: true }, 1000)).toBeNull();
-    expect(policy.handle(false, { shortPressLocks: true, lockedToTarget: true }, 1400)).toBe(
-      'unlockTalk',
-    );
+    expect(policy.handle(true, { lockedToTarget: true })).toBeNull();
+    expect(policy.handle(false, { lockedToTarget: true })).toBe('unlockTalk');
+    expect(policy.handle(true)).toBe('startTalk');
+    expect(policy.handle(false)).toBe('stopTalk');
   });
 
   it('ignores a release when the accessory was not held', () => {
     const policy = new BleButtonPolicy();
     expect(policy.isHeld()).toBe(false);
-    expect(policy.handle(false, shortLock, 1000)).toBeNull();
-    expect(policy.handle(true, shortLock, 1100)).toBe('startTalk');
+    expect(policy.handle(false)).toBeNull();
+    expect(policy.handle(true)).toBe('startTalk');
     expect(policy.isHeld()).toBe(true);
   });
 });
