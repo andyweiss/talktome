@@ -6,7 +6,7 @@ fixing problems live. It assumes the server is already installed and configured.
 For installation and server configuration see the [Admin Guide](admin-guide.md).
 For the operator view see the [User Guide](user-guide.md).
 
-- [Your tools](#your-tools)
+- [Overview](#Overview)
 - [Before the show](#before-the-show)
 - [Routing with the Matrix](#routing-with-the-matrix)
 - [Onboarding crew](#onboarding-crew)
@@ -18,7 +18,7 @@ For the operator view see the [User Guide](user-guide.md).
 - [After the show](#after-the-show)
 - [Quick reference](#quick-reference)
 
-## Your tools
+## Overview
 
 You work in the web Admin at `https://<server>/admin` with an admin or
 production-admin account. The top navigation has:
