@@ -67,8 +67,8 @@ Each row is a person or a group you can talk to.
 
 | | What it does |
 | --- | --- |
-| **1** | **Volume** for this row |
-| **2** | **Mute** this row (only for you) |
+| **1** | **Volume** for this target |
+| **2** | **Mute** this target (only for you) |
 | **3** | **Talk** button |
 | **4** | **Reply**: answer the last person who called you |
 | **5** | **Settings** |
