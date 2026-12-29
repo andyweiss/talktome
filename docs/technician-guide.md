@@ -43,8 +43,7 @@ and test the channels yourself.
 1. **Check the server.** Open **Status**: server uptime and media CPU should be
    normal, expected Bridges and Companion instances connected.
 2. **Create or review users** for every position (for example *Director*,
-   *Cam 1*, *Audio*, *Floor*). Use position names, not personal names, if crew
-   rotates.
+   *Cam 1*, *Audio*, *Floor*). 
 3. **Create conferences** for the groups (for example *Production*, *Cameras*,
    *Technical*).
 4. **Set up the routing** in the **Matrix** (next section).
@@ -94,16 +93,6 @@ remove targets themselves from **Edit targets** in their client.
 | **5** | **Add target** | Add a talk button. Drag the handles to reorder, trash can to remove. |
 
 Changes apply live: operators see new buttons without logging in again.
-
-### Typical layouts
-
-| Need | Setup |
-| --- | --- |
-| Party line for the whole crew | One conference, everybody is a member. |
-| Director talks to everyone, crew answers only the director | Director gets all user targets and the crew conference. Crew members get the director as target. |
-| Camera group | Conference *Cameras*, members: cameras + director + vision engineer. |
-| Listen-only program | A feed as target for the positions that need program audio. |
-| Private line | Two users with each other as target. |
 
 ## Onboarding crew
 
