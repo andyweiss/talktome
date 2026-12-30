@@ -50,6 +50,7 @@ test('tally text follows the server state', () => {
   assert.equal(tallyText(state({ selected: 'a', live: 'a' })), 'ON AIR · SRF 1');
   assert.equal(tallyText(state({ selected: 'a', mutedBy: 'cough' })), 'SRF 1 muted · cough');
   assert.equal(tallyText(state({ selected: 'a', mutedBy: 'intercom' })), 'SRF 1 muted · intercom');
+  assert.equal(tallyText(state({ selected: 'a', mutedBy: 'connection' })), 'SRF 1 muted · no connection');
 });
 
 test('activating pins the picture, borrows the camera controls and publishes the comm cam', () => {
@@ -87,10 +88,8 @@ test('buttons send intents and render the server state', () => {
   view.setState(state({ selected: 'a', live: 'a' }));
   assert(a.classList.contains('live'));
   assert.equal(a.getAttribute('aria-pressed'), 'true');
-  assert(picture.classList.contains('live'));
   view.setState(state({ selected: 'a', mutedBy: 'intercom' }));
   assert(!a.classList.contains('live'));
-  assert(picture.classList.contains('held'));
   assert.equal(picture.children[0].textContent, 'SRF 1 muted · intercom', 'state announced for screen readers');
   assert.equal(a.children[0].textContent, 'SRF 1', 'custom name is the button text');
   assert.equal(a.children.length, 1, 'no small text');

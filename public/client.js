@@ -4035,15 +4035,10 @@ document.addEventListener("DOMContentLoaded", () => {
     commentaryCameraSelect.value = saved;
   }
 
-  function syncCommentaryCameraBox(value) {
-    document.getElementById('commentary-cam')?.classList.toggle('no-camera', !value);
-  }
-
   commentaryCameraSelect?.addEventListener('change', () => {
     const value = commentaryCameraSelect.value;
     try { clientLocalStorage.setItem(COMMENTARY_CAMERA_STORAGE_KEY, value); } catch {}
     feedVideo.setCamera(value);
-    syncCommentaryCameraBox(value);
   });
   document.querySelector('.settings-trigger')?.addEventListener('click', () => {
     refreshCommentaryCameraSelect().catch(() => {});
@@ -4056,9 +4051,6 @@ document.addEventListener("DOMContentLoaded", () => {
   // (e.g. on another screen). Browsers only open windows on a click, so after
   // a reload the picture always starts docked.
   const commentaryPictureModeSelect = document.getElementById('commentary-picture-mode');
-  try {
-    for (const key of ['commentaryPictureMode', 'commentaryPictureFloating', 'commentaryFloatGeometry']) clientLocalStorage.removeItem(key);
-  } catch {}
   function setCommentaryPictureMode(value) {
     const mode = commentaryView?.setPictureMode(value) || 'docked';
     if (commentaryPictureModeSelect) commentaryPictureModeSelect.value = mode;
@@ -4088,11 +4080,45 @@ document.addEventListener("DOMContentLoaded", () => {
     return list;
   }
 
-  function handleCommentaryHotkey(identity, pressed) {
+  // The held cough key is tracked on its own: rebuilding the target list or
+  // losing the window focus forgets pressed keys, and nobody may stay muted.
+  let commentaryCoughKey = null;
+  function setCommentaryCoughKey(bindingId) {
+    if (Boolean(commentaryCoughKey) === Boolean(bindingId)) return;
+    commentaryCoughKey = bindingId;
+    sendCommentaryIntent({ type: 'cough', active: Boolean(bindingId) });
+    document.getElementById('commentary-cough')?.classList.toggle('pressed', Boolean(bindingId));
+  }
+  window.addEventListener('blur', () => setCommentaryCoughKey(null));
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'hidden') setCommentaryCoughKey(null);
+  });
+
+  // A short connection loss must not take a commentator off air: the server
+  // starts a new session without a selection, so this page selects its output
+  // again. After a longer loss or a reload, On Air stays off.
+  const COMMENTARY_RESUME_MS = 60000;
+  let commentaryResume = null;
+  function noteCommentaryDisconnect() {
+    const current = commentaryActive() ? commentaryView.state() : null;
+    commentaryCoughKey = null;
+    if (!current?.selected) return;
+    commentaryResume ??= { output: current.selected, until: Date.now() + COMMENTARY_RESUME_MS };
+    commentaryView.setState({ ...current, live: null, mutedBy: 'connection', cough: false });
+  }
+  function resumeCommentaryOnAir() {
+    const resume = commentaryResume;
+    commentaryResume = null;
+    if (!resume || Date.now() > resume.until || !commentaryActive()) return;
+    const current = commentaryView.state();
+    if (current?.selected || !current?.outputs?.[resume.output]?.available) return;
+    sendCommentaryIntent({ type: 'select', output: resume.output });
+  }
+
+  function handleCommentaryHotkey(identity, pressed, bindingId) {
     const action = String(identity || '').replace(/^commentary:/, '');
     if (action === 'cough') {
-      sendCommentaryIntent({ type: 'cough', active: pressed });
-      document.getElementById('commentary-cough')?.classList.toggle('pressed', pressed);
+      setCommentaryCoughKey(pressed ? bindingId : null);
     } else if (pressed && (action === 'a' || action === 'b')) {
       sendCommentaryIntent({ type: 'toggle', output: action });
     }
@@ -4129,7 +4155,6 @@ document.addEventListener("DOMContentLoaded", () => {
     if (commentaryPictureModeSelect) commentaryPictureModeSelect.value = commentaryView.pictureMode();
     refreshTargetHotkeyUi();
     feedVideo.setCamera(active && config.camFeedId != null ? savedCommentaryCamera() : '');
-    syncCommentaryCameraBox(active ? savedCommentaryCamera() : '');
     refreshCommentaryCameraSelect().catch(() => {});
     placeCommentaryReply();
     updateTargetLayerControls();
@@ -7511,6 +7536,7 @@ let cachedOperatorTargets = null;
             if (registration.userAudioSettings) applyUserAudioSettings(registration.userAudioSettings);
             else persistUserAudioSettingsHandler();
             applyCommentaryConfig(registration.commentary);
+            resumeCommentaryOnAir();
           }
           applyRegisteredProductionState(session, registration);
           const registeredProduction = (session.productions || []).find((production) => (
@@ -8364,6 +8390,7 @@ let cachedOperatorTargets = null;
       return;
     }
     console.log("Disconnected from server:", reason);
+    noteCommentaryDisconnect();
     if (!sessionResetInProgress && session.name && reason !== 'io client disconnect') {
       connectionSounds.disconnected();
     }
@@ -13028,7 +13055,7 @@ function emitTargetAudioStateSnapshot(reason = 'target-audio-state') {
     if (assignment.kind === 'commentary') {
       pressedHotkeyBindings.add(bindingId);
       e.preventDefault();
-      handleCommentaryHotkey(assignment.identity, true);
+      handleCommentaryHotkey(assignment.identity, true, bindingId);
       return;
     }
     const talkTarget = resolveHotkeyAssignmentTarget(assignment);
@@ -13049,13 +13076,14 @@ function emitTargetAudioStateSnapshot(reason = 'target-audio-state') {
     const assignment = getHotkeyAssignmentForEvent(e);
     if (!assignment) return;
     const bindingId = assignment.binding?.id || null;
-    if (!bindingId || !pressedHotkeyBindings.has(bindingId)) return;
-    pressedHotkeyBindings.delete(bindingId);
     if (assignment.kind === 'commentary') {
+      pressedHotkeyBindings.delete(bindingId);
       e.preventDefault();
       handleCommentaryHotkey(assignment.identity, false);
       return;
     }
+    if (!bindingId || !pressedHotkeyBindings.has(bindingId)) return;
+    pressedHotkeyBindings.delete(bindingId);
     setHotkeyAssignmentActiveState(assignment, false);
     e.preventDefault();
     const talkInputKey = `hotkey:${bindingId}`;

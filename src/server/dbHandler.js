@@ -1054,6 +1054,21 @@ function getConfiguredCommentaryTargetsForUser(userId) {
 
 const productionHasFeedStmt = db.prepare('SELECT 1 FROM production_feeds WHERE production_id = ? AND feed_id = ?');
 
+// Picture and extra feeds that are missing in a production of the user. The
+// commentator gets no picture there, so Admin shows a hint.
+function getCommentaryFeedGaps(userId) {
+  return db.prepare(`
+    SELECT f.name AS feed, p.name AS production
+    FROM user_commentary c
+    JOIN production_users member ON member.user_id = c.user_id
+    JOIN productions p ON p.id = member.production_id
+    JOIN feeds f ON f.id IN (c.picture_feed_id, c.extra_feed_id)
+    WHERE c.user_id = ? AND c.enabled = 1
+      AND NOT EXISTS (SELECT 1 FROM production_feeds pf WHERE pf.production_id = p.id AND pf.feed_id = f.id)
+    ORDER BY p.name COLLATE NOCASE, f.name COLLATE NOCASE
+  `).all(Number(userId));
+}
+
 function mergeBridgeTargets(manual, managed) {
   const result = new Map(manual.map(target => [`${target.targetType}:${target.targetId}`, target]));
   for (const target of managed) {
@@ -2266,7 +2281,15 @@ function updateUserLastOnline(userId, at = new Date().toISOString()) {
   return result.changes > 0;
 }
 
+// On Air targets are stored as JSON, so no foreign key clears them.
+function clearCommentaryTarget(type, id) {
+  for (const column of ['onair_a_target', 'onair_b_target']) {
+    db.prepare(`UPDATE user_commentary SET ${column} = NULL WHERE ${column} = ?`).run(JSON.stringify({ type, id: Number(id) }));
+  }
+}
+
 function deleteUser(userId) {
+  clearCommentaryTarget('user', userId);
   db.prepare('DELETE FROM production_user_conference WHERE user_id = ?').run(userId);
   db.prepare('DELETE FROM production_target_order WHERE user_id = ?').run(userId);
   db.prepare('DELETE FROM production_user_targets WHERE user_id = ?').run(userId);
@@ -2284,6 +2307,7 @@ function deleteUser(userId) {
 
 function deleteConference(confId) {
   const tx = db.transaction((id) => {
+    clearCommentaryTarget('conference', id);
     db.prepare('DELETE FROM production_user_conference WHERE conference_id = ?').run(id);
     db.prepare('DELETE FROM production_conferences WHERE conference_id = ?').run(id);
     db.prepare("DELETE FROM production_target_order WHERE target_type = 'conference' AND target_id = ?").run(id);
@@ -2673,6 +2697,7 @@ module.exports = {
   updateUserTargetAddRemovePermission,
   getBridgeEndpointsForDevice,
   updateUserCommentary,
+  getCommentaryFeedGaps,
   getBridgePortAudioLevels,
   updateBridgePortAudioLevel,
   getFeedBridgeEndpointsForDevice,

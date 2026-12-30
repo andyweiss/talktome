@@ -2,7 +2,8 @@
 
 This guide is for the commentator. It explains the commentary view of the
 Talktome browser client. How an administrator sets up a commentary position is
-described in the [admin guide](commentary-admin-guide.md).
+described in the [admin guide](commentary-admin-guide.md), wiring and line-up in
+the [technician guide](commentary-technician-guide.md).
 
 A commentary position is a normal Talktome user with an extra view: a large
 picture of the event, big **On Air** and **Cough** buttons, and your intercom
@@ -23,19 +24,20 @@ logged out.
 
 ## The screen
 
-![Layout of the commentary view](images/commentary-layout.svg)
+![The commentary view](images/commentary/overview.jpg)
 
-From top to bottom:
+| | Area | What it shows |
+|---|---|---|
+| 1 | **Main picture** | The picture feed chosen by your administrator, as large as the screen allows. |
+| 2 | **Extra feed** (optional) | A second video feed, in a small window to the right of the picture. |
+| 3 | **Comm cam** (optional) | Your own camera, under the extra feed, while it is sending. Its frame shows the tally (see below). |
+| 4–6 | **On Air A, On Air B, Cough** | The big buttons. The administrator names the On Air buttons, for example "Main language". On Air B only appears if it is set up. |
+| 7 | **Intercom targets** | Your normal Talktome buttons (conferences, users, feeds). |
+| 8 | **REPLY** | Answers the last person who talked to you. |
 
-| Area | What it shows |
-|---|---|
-| **Main picture** | The picture feed chosen by your administrator, as large as the screen allows. |
-| **Extra feed** (optional) | A second video feed, in a small window to the right of the picture. |
-| **Comm cam** (optional) | Your own camera, under the extra feed, while it is sending. Its frame shows the tally (see below). |
-| **On Air A, On Air B, Cough** | The big buttons. The administrator names the On Air buttons, for example "Main language". On Air B only appears if it is set up. |
-| **Intercom targets** | Your normal Talktome buttons (conferences, users, feeds). **REPLY** is the last slot of the lowest row. |
+On a phone the extra feed and the comm cam are shown under the picture:
 
-On a phone the extra feed and the comm cam are shown under the picture.
+<img src="images/commentary/phone.jpg" alt="The commentary view on a phone" width="260">
 
 ### The top bar
 
@@ -55,13 +57,26 @@ settings menu is open, and slides away when you leave it.
 
 After logging in, On Air is always off.
 
+![On air on the main language](images/commentary/on-air.jpg)
+
 ### Button colours
 
 | Colour | Meaning |
 |---|---|
 | Grey | Not selected. |
 | **Bright red** | Selected and on air: you are heard. |
-| **Dark red** | Selected, but muted right now: by Cough, or because you are talking on the intercom. |
+| **Dark red** | Selected, but muted right now: by Cough, because you are talking on the intercom, or because there is no connection. |
+
+This is how it looks while you hold Cough:
+
+![Cough is held: the On Air button is dark red](images/commentary/cough.jpg)
+
+### If the connection is lost
+
+The On Air button turns dark red: you are not heard. After a short interruption
+(up to one minute) you are on air again by yourself, and the button turns bright
+red. After a longer one, or after reloading the page, On Air is **off**. Press
+the button again.
 
 ### Intercom while on air
 
@@ -84,6 +99,8 @@ picture (and your microphone) as a video feed, for example to the director.
 
 1. Open the settings (top edge → gear icon).
 2. Choose your camera under **Camera** (next to Microphone and Output).
+
+![Settings of a commentary position](images/commentary/settings.jpg)
 
 The choice is remembered on this computer. When the camera sends, its preview
 appears under the extra feed. Choose **Off** to stop it.
@@ -124,7 +141,9 @@ put it on a second screen.
 - **Close the window** and the picture jumps back into the main view.
 
 While the picture is in its own window, the extra feed and the comm cam share
-the space above the buttons.
+the space above the buttons:
+
+![The main view while the picture is in its own window](images/commentary/window-main.jpg)
 
 Good to know:
 
@@ -141,7 +160,7 @@ Good to know:
 You can put **On Air A**, **On Air B** and **Cough** on keys, like any
 intercom target:
 
-1. Open **Settings → Shortcuts**.
+1. Open **Settings → Keyboard shortcuts**.
 2. Find the entries named like your On Air buttons (type "On Air") and
    **Cough** (type "Commentary").
 3. Click **Set key** and press the key.
@@ -149,6 +168,11 @@ intercom target:
 On Air keys switch the output on and off with each press. The Cough key mutes
 while it is held. These entries get no key by default, so your existing
 shortcuts do not change. Shortcuts are saved in this browser.
+
+<img src="images/commentary/shortcuts.png" alt="Keyboard shortcuts with On Air and Cough" width="480">
+
+Keys only work while the Talktome window is the active window. If you switch to
+another window while holding the Cough key, Cough is released.
 
 ## Problems
 

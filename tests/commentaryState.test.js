@@ -122,3 +122,13 @@ test('intercom accepts guest targets and removes duplicates', () => {
   const s = run(cfg, [{ type: 'toggle', output: 'a' }, { type: 'intercom', targets: [guest, guest, REGIE, null] }]);
   assert.deepEqual(computeCommentaryRouting(cfg, s).talkTargets, [guest, REGIE]);
 });
+
+test('the comm cam feed must be free: no own picture, no Bridge endpoint, no other commentator', () => {
+  const feeds = [{ id: 1, videoAllowed: true }, { id: 2, videoAllowed: true, isBridge: true }, { id: 3, videoAllowed: true }];
+  const errors = (extra, options) => validateCommentaryConfig(config(extra), { feeds, ...options });
+  assert.deepEqual(errors({ camFeedId: 3 }), []);
+  assert.match(errors({ camFeedId: 1 }).join(), /must differ from the picture feed/);
+  assert.match(errors({ camFeedId: 3, extraFeedId: 3 }).join(), /must differ from the picture feed and the extra feed/);
+  assert.match(errors({ camFeedId: 2 }).join(), /Bridge endpoint/);
+  assert.match(errors({ camFeedId: 3 }, { camFeedsInUse: new Map([[3, 'Comm 2']]) }).join(), /already used by Comm 2/);
+});

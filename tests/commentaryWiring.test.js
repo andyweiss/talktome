@@ -49,3 +49,21 @@ test('client: a commentary position keeps its talk stream running and cannot lat
   assert.match(client, /applyCommentaryConfig\(reg\.commentary\)/);
   assert.match(client, /applyCommentaryConfig\(registration\.commentary\)/);
 });
+
+test('client: a held cough key is released when the window loses the focus', () => {
+  assert.match(client, /window\.addEventListener\('blur', \(\) => setCommentaryCoughKey\(null\)\)/);
+  const keyup = between(client, "window.addEventListener('keyup', e => {", 'setHotkeyAssignmentActiveState(assignment, false)');
+  assert(keyup.indexOf("assignment.kind === 'commentary'") < keyup.indexOf('!pressedHotkeyBindings.has(bindingId)'),
+    'a key forgotten by a list rebuild still releases cough');
+});
+
+test('client: On Air comes back after a short connection loss', () => {
+  assert.match(client, /console\.log\("Disconnected from server:", reason\);\s*noteCommentaryDisconnect\(\);/);
+  assert.match(client, /applyCommentaryConfig\(registration\.commentary\);\s*resumeCommentaryOnAir\(\);/);
+});
+
+test('server: deleting users, conferences and feeds refreshes running commentary positions', () => {
+  for (const call of ['deleteUser', 'deleteFeed', 'deleteConference']) {
+    assert.match(server, new RegExp(`${call}\\(req\\.params\\.id\\);\\s*refreshAllCommentary\\(`), call);
+  }
+});

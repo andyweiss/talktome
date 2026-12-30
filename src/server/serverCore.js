@@ -231,6 +231,7 @@ const {
   editProductionTarget,
   getBridgeTargetsForUser,
   updateUserCommentary,
+  getCommentaryFeedGaps,
   getConfiguredBridgeTargetsForUser,
   getBridgePanelTargetsForUser,
   addProductionTarget,
@@ -2951,6 +2952,23 @@ function refreshCommentaryForUser(userId, reason = "commentary-config-updated") 
   peer.socket?.emit("commentary-config-updated", buildCommentaryClientConfig(peer));
 }
 
+// Deleted users, conferences and feeds disappear from running commentary positions.
+function refreshAllCommentary(reason) {
+  for (const peer of peers.values()) {
+    if (isCommentaryPeer(peer)) refreshCommentaryForUser(peer.userId, reason);
+  }
+}
+
+function commentaryFeedGaps(userId) {
+  return areMultipleProductionsEnabled() ? getCommentaryFeedGaps(userId) : [];
+}
+
+function getCommentaryCamFeedsInUse(exceptUserId = null) {
+  return new Map(getAllUsers()
+    .filter(user => Number(user.id) !== Number(exceptUserId) && Number(user.commentary_enabled) && user.commentary_cam_feed_id != null)
+    .map(user => [Number(user.commentary_cam_feed_id), user.name]));
+}
+
 function dispatchTargetAudioCommandToUser(userId, payload, options = {}) {
   return dispatchCompanionCommandToUser(userId, "api-target-audio-command", payload, options);
 }
@@ -3053,6 +3071,7 @@ app.get("/users", requireAdmin, (req, res) => {
   res.json(getAllUsers().map(user => ({
     ...user,
     targetProductionIds: productionIdsByUser.get(user.id) || [],
+    commentaryFeedGaps: commentaryFeedGaps(user.id),
     allowTargetRearrange: canUserRearrangeTargets(user, defaults),
     allowTargetAddRemove: canUserAddRemoveTargets(user, defaults),
   })));
@@ -3073,9 +3092,7 @@ function syncFeedVideoPermissions() {
     }
     peer.socket?.emit('feed-video-permission-updated', { allowed });
   }
-  for (const peer of peers.values()) {
-    if (isCommentaryPeer(peer)) refreshCommentaryForUser(peer.userId, "commentary-feed-video-updated");
-  }
+  refreshAllCommentary("commentary-feed-video-updated");
 }
 
 app.put('/admin/feeds/:id/feed-video', requireAdmin, (req, res) => {
@@ -6937,9 +6954,11 @@ app.put('/users/:id/commentary', requireAdmin, (req, res) => {
     if (config.enabled && user.bridge_enabled) {
       return res.status(409).json({ error: 'This user is a bridge endpoint. Turn that off first.' });
     }
-    const feeds = getAllFeeds().map(feed => ({ id: feed.id, name: feed.name, videoAllowed: feedVideoAllowed(feed.id) }));
+    const feeds = getAllFeeds().map(feed => ({
+      id: feed.id, name: feed.name, videoAllowed: feedVideoAllowed(feed.id), isBridge: Boolean(feed.bridge_enabled),
+    }));
     const allowedTargets = getBridgeTargetsForUser(userId).map(target => ({ type: target.targetType, id: target.targetId }));
-    const errors = validateCommentaryConfig(config, { feeds, allowedTargets });
+    const errors = validateCommentaryConfig(config, { feeds, allowedTargets, camFeedsInUse: getCommentaryCamFeedsInUse(userId) });
     if (errors.length) return res.status(400).json({ error: errors.join('. '), errors });
     updateUserCommentary(userId, req.body || {});
     refreshCommentaryForUser(userId);
@@ -6947,7 +6966,7 @@ app.put('/users/:id/commentary', requireAdmin, (req, res) => {
     notifyTargetChange(userId);
     reconcileAllProducerRecipients();
     scheduleAdminStatusBroadcast("commentary-updated");
-    res.sendStatus(204);
+    res.json({ feedGaps: commentaryFeedGaps(userId) });
   } catch (err) {
     console.error('Error updating commentary position:', err);
     res.status(500).json({ error: 'Internal server error' });
@@ -7006,6 +7025,9 @@ app.put('/feeds/:id/bridge-endpoint', requireAdmin, (req, res) => {
   try {
     const feed = getAllFeeds().find((entry) => Number(entry.id) === feedId);
     if (!feed) return res.status(404).json({ error: 'Feed not found' });
+    if (req.body?.enabled && getCommentaryCamFeedsInUse().has(feedId)) {
+      return res.status(409).json({ error: `This feed is the comm cam of ${getCommentaryCamFeedsInUse().get(feedId)}` });
+    }
 
     const updated = updateFeedBridgeEndpoint(feedId, req.body || {});
     closeUnconfiguredBridgeVideo();
@@ -7112,6 +7134,7 @@ app.delete("/users/:id", requireAdmin, (req, res) => {
       return res.status(403).json({ error: "Guest profile cannot be deleted" });
     }
     deleteUser(req.params.id);
+    refreshAllCommentary("user-deleted");
     notifyConferenceMembersChanged(null);
     scheduleAdminStatusBroadcast("user-deleted");
     res.sendStatus(204);
@@ -7124,6 +7147,7 @@ app.delete("/feeds/:id", requireAdmin, (req, res) => {
   try {
     const listeners = getUsersForFeed(req.params.id) || [];
     deleteFeed(req.params.id);
+    refreshAllCommentary("feed-deleted");
     listeners.forEach(({ user_id }) => notifyTargetChange(user_id));
     res.sendStatus(204);
   } catch (err) {
@@ -7135,6 +7159,7 @@ app.delete("/feeds/:id", requireAdmin, (req, res) => {
 app.delete("/conferences/:id", requireAdmin, (req, res) => {
   try {
     deleteConference(req.params.id);
+    refreshAllCommentary("conference-deleted");
     notifyConferenceMembersChanged(req.params.id);
     broadcastRuntimeUserStates("conference-deleted");
     res.sendStatus(204);
@@ -9746,6 +9771,9 @@ io.on("connection", (socket) => {
           const isCommentaryCam = type === "feed" && peer.kind !== "feed";
           if (isCommentaryCam && findFeedPeerByFeedId(targetId)) {
             return callback({ error: "The comm cam feed is already connected as a feed login" });
+          }
+          if (isCommentaryCam && findCommentaryPeerForCamFeed(targetId, { exceptSocketId: socket.id })) {
+            return callback({ error: "The comm cam feed is already used by another commentary position" });
           }
 
           const transport = peer.sendTransport;

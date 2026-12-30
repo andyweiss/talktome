@@ -4,7 +4,8 @@ This guide is for administrators. It explains how to set up and run a
 commentary position: a Talktome user who commentates from a browser, with a
 large picture of the event, On Air outputs and a camera of their own. What the
 commentator sees and does is described in the
-[user guide](commentary-user-guide.md).
+[user guide](commentary-user-guide.md), wiring and line-up in the
+[technician guide](commentary-technician-guide.md).
 
 ## Overview
 
@@ -58,6 +59,8 @@ profile cannot be commentary positions.
 The settings are saved automatically as you change them. If something is
 missing, the reason is shown next to the block and nothing is saved.
 
+![Settings of a commentary position in Admin](images/commentary/admin-settings.png)
+
 | Field | Meaning |
 |---|---|
 | **Picture feed** | The large picture. The list shows feeds with video allowed. The feed is assigned to the user automatically. |
@@ -68,7 +71,7 @@ missing, the reason is shown next to the block and nothing is saved.
 | **On Air B · target** | Optional. Without a target, the B button is hidden. |
 | **On Air B · Button label** | As for A. |
 | **Comm cam** | Switch. Off: no camera, no comm cam feed, the commentator gets no camera choice. |
-| **Comm cam → feed** | The feed under which the comm cam is published. |
+| **Comm cam → feed** | The feed under which the comm cam is published. Every commentator needs their own feed: not the picture or extra feed, not a Bridge input, not the comm cam of someone else. |
 | **Comm cam audio** | Which audio is sent with the comm cam (see below). |
 
 ### 4. Assign the comm cam feed to the people who need it
@@ -94,7 +97,8 @@ talk trigger:
 - They cannot be removed by hand. Change the picture or extra feed in the
   commentary settings instead.
 - **They still have to be in the production.** In a production without the
-  feed, the commentator does not get it.
+  feed, the commentator does not get it. Admin shows a yellow hint with the
+  name of the production.
 
 ## How On Air works
 
@@ -107,6 +111,8 @@ shortcuts only send requests, so the rules always apply:
 | Cough | Mutes On Air (and the comm cam audio) while held. The selection stays. |
 | Intercom mutes On Air | While the commentator talks to an intercom target, only that target hears them. On Air resumes on release. |
 | Start | After logging in, On Air is off. |
+| Lost connection | Nothing is heard. If the connection is back within one minute, the browser selects the same output again. After a longer loss or a page reload, On Air stays off. |
+| Deleted target | If the user or conference behind an output is deleted, the output disappears. |
 
 On Air uses the same microphone stream and Opus quality as intercom talk.
 While a commentary user is logged in, their microphone is streamed to the
@@ -217,7 +223,8 @@ PUT /users/:id/commentary          (admin session)
 }
 ```
 
-`camAudio` is `"a"`, `"b"`, `"both"` or `"mic"`. `camFeedId: null` switches
+The answer contains `feedGaps`: productions of the user in which a picture or
+extra feed is missing. `camAudio` is `"a"`, `"b"`, `"both"` or `"mic"`. `camFeedId: null` switches
 the comm cam off. Errors return `400` with the reasons, `409` if the user is a
 Bridge endpoint.
 

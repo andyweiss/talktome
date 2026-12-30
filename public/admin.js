@@ -1208,7 +1208,16 @@ function initializeCommentaryForms() {
     if (!saver) {
       saver = globalThis.TalktomeAdminAutoSave.create({
         render: (text, retry) => renderAutoSaveFeedback(`commentary-auto-save-${id}`, text, retry),
-        save: (_key, value) => saveAdminJson(`/users/${id}/commentary`, value),
+        save: async (_key, value) => {
+          const { feedGaps = [] } = await saveAdminJson(`/users/${id}/commentary`, value);
+          const item = currentAdminCatalog.users.find(user => Number(user.id) === id);
+          if (item) item.commentaryFeedGaps = feedGaps;
+          const hint = document.getElementById(`commentary-feed-gaps-${id}`);
+          if (hint) {
+            hint.textContent = module.feedGapText(feedGaps);
+            hint.hidden = !feedGaps.length;
+          }
+        },
         onSaved(_key, value) {
           const item = currentAdminCatalog.users.find(user => Number(user.id) === id);
           if (item) Object.assign(item, module.catalogPatch(value));

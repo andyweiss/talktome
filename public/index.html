@@ -2652,7 +2652,8 @@
       /* Narrow screens: the side tiles go under the picture, side by side. */
       @media (max-width: 640px) {
         .commentary-picture-area:not(.floating) { flex-direction: column; align-items: center; justify-content: flex-end; }
-        .commentary-picture-area:not(.floating) .commentary-side { flex-direction: row; justify-content: flex-end; width: 100%; }
+        .commentary-picture-area:not(.floating) .commentary-side,
+        .commentary-picture-area.has-extra.has-cam:not(.floating) .commentary-side { flex-direction: row; justify-content: center; width: 100%; }
         .commentary-picture-area:not(.floating) .commentary-tile { width: 45cqw; }
         .commentary-picture-area.has-side:not(.floating) .commentary-picture {
           --comm-cam-space: 0px;
@@ -2689,12 +2690,10 @@
         touch-action: none;
       }
       .commentary-btn[hidden] { display: none; }
-      .commentary-btn strong { font-size: clamp(0.95rem, 2.4vw, 1.4rem); letter-spacing: 0.02em; white-space: nowrap; }
-      .commentary-btn small { color: #94a3b8; font-size: 0.8rem; }
+      .commentary-btn strong { font-size: clamp(0.95rem, 2.4vw, 1.4rem); letter-spacing: 0.02em; line-height: 1.15; text-align: center; overflow-wrap: anywhere; }
       .commentary-btn:focus-visible { outline: 2px solid #93c5fd; outline-offset: 2px; }
       .commentary-onair.selected { background: #7f1d1d; border-color: #dc2626; }
       .commentary-onair.live { background: #dc2626; border-color: #fca5a5; }
-      .commentary-onair.selected small { color: #fee2e2; }
       .commentary-cough.pressed,
       .commentary-cough.active { background: #78350f; border-color: #f59e0b; }
       /* The target rows sit right below the On Air buttons. The list height is

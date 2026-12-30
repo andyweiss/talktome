@@ -54,3 +54,33 @@ test('the picture feed of a commentary position is a managed target, only inside
     `], { cwd: root, env: { ...process.env, TALKTOME_DATA_DIR: dir }, stdio: 'pipe' });
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
+
+test('deleted On Air targets are cleared, and feeds missing in a production are reported', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'talktome-commentary-delete-'));
+  try {
+    execFileSync(process.execPath, ['-e', `
+      const assert = require('node:assert/strict');
+      const db = require('./src/server/dbHandler');
+      const comm = Number(db.createUser('Comm', 'test-password'));
+      const other = Number(db.createUser('OB van', 'test-password'));
+      const pl = Number(db.createConference('PL'));
+      const clean = Number(db.createFeed('Clean', 'test-password'));
+      const one = db.createProduction('One'), two = db.createProduction('Two');
+      for (const p of [one, two]) db.setProductionUser(p, comm);
+      db.setProductionFeed(one, clean);
+      db.updateUserCommentary(comm, { enabled: true, pictureFeedId: clean,
+        onAirATarget: { type: 'user', id: other }, onAirBTarget: { type: 'conference', id: pl } });
+      assert.deepEqual(db.getCommentaryFeedGaps(comm), [{ feed: 'Clean', production: 'Two' }]);
+      db.setProductionFeed(two, clean);
+      assert.deepEqual(db.getCommentaryFeedGaps(comm), []);
+
+      db.deleteConference(pl);
+      assert.equal(db.getUserById(comm).commentary_onair_b_target, null);
+      assert.equal(JSON.parse(db.getUserById(comm).commentary_onair_a_target).id, other);
+      db.deleteUser(other);
+      assert.equal(db.getUserById(comm).commentary_onair_a_target, null);
+      db.deleteFeed(clean);
+      assert.equal(db.getUserById(comm).commentary_picture_feed_id, null);
+    `], { cwd: root, env: { ...process.env, TALKTOME_DATA_DIR: dir }, stdio: 'pipe' });
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});

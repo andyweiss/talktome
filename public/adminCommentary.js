@@ -61,23 +61,28 @@
     return `<select id="${id}">${empty}${missing}${groups}</select>`;
   }
 
-  function renderFeedSelect(id, feeds, selected, assignedFeedIds) {
+  function renderFeedSelect(id, feeds, selected) {
     const videoFeeds = feeds.filter(feed => feed.allowFeedVideo === true || Number(feed.id) === Number(selected));
     const options = videoFeeds.map(feed => {
       const notes = [];
       if (feed.allowFeedVideo !== true) notes.push('video off');
-      if (assignedFeedIds && !assignedFeedIds.has(String(feed.id))) notes.push('not assigned');
       const label = notes.length ? `${feed.name} (${notes.join(', ')})` : feed.name;
       return `<option value="${esc(feed.id)}" ${Number(feed.id) === Number(selected) ? 'selected' : ''}>${esc(label)}</option>`;
     }).join('');
     return `<select id="${id}"><option value="" ${selected == null ? 'selected' : ''}>None</option>${options}</select>`;
   }
 
-  function render(user, { users = [], conferences = [], feeds = [], assignedFeedIds = null } = {}) {
+  // Feeds have to be in the production, otherwise the commentator sees no picture.
+  function feedGapText(gaps = []) {
+    return gaps.map(({ feed, production }) => `No picture in production "${production}": add the feed "${feed}" to it.`).join(' ');
+  }
+
+  function render(user, { users = [], conferences = [], feeds = [] } = {}) {
     const id = Number(user.id);
     const config = savedConfig(user);
     const isBridge = Boolean(Number(user.bridge_enabled));
     const options = targetOptions(id, { users, conferences });
+    const gaps = feedGapText(user.commentaryFeedGaps);
     const camAudio = CAM_AUDIO_OPTIONS.map(([value, label]) => (
       `<option value="${value}" ${config.camAudio === value ? 'selected' : ''}>${label}</option>`)).join('');
     return `
@@ -90,14 +95,14 @@
           </label>
           <p class="commentary-hint" id="commentary-bridge-hint-${id}" ${isBridge && !config.enabled ? '' : 'hidden'}>Turn off the bridge endpoint to use this user as commentary position.</p>
           <div class="bridge-config-options commentary-options" id="commentary-options-${id}" ${config.enabled ? '' : 'hidden'}>
-            <div class="bridge-channel-row commentary-row">
+            <div class="bridge-channel-row commentary-row commentary-row--even">
               <div class="field-group">
                 <label for="commentary-picture-feed-${id}">Picture feed</label>
-                ${renderFeedSelect(`commentary-picture-feed-${id}`, feeds, config.pictureFeedId, assignedFeedIds)}
+                ${renderFeedSelect(`commentary-picture-feed-${id}`, feeds, config.pictureFeedId)}
               </div>
               <div class="field-group">
-                <label for="commentary-extra-feed-${id}">Extra feed (small window above the comm cam)</label>
-                ${renderFeedSelect(`commentary-extra-feed-${id}`, feeds, config.extraFeedId, assignedFeedIds)}
+                <label for="commentary-extra-feed-${id}">Extra feed (optional)</label>
+                ${renderFeedSelect(`commentary-extra-feed-${id}`, feeds, config.extraFeedId)}
               </div>
             </div>
             <div class="bridge-channel-row commentary-row">
@@ -137,14 +142,15 @@
             <div class="bridge-channel-row commentary-row" id="commentary-cam-fields-${id}" ${config.camFeedId != null ? '' : 'hidden'}>
               <div class="field-group">
                 <label for="commentary-cam-feed-${id}">Comm cam → feed</label>
-                ${renderFeedSelect(`commentary-cam-feed-${id}`, feeds, config.camFeedId, null)}
+                ${renderFeedSelect(`commentary-cam-feed-${id}`, feeds, config.camFeedId)}
               </div>
               <div class="field-group">
                 <label for="commentary-cam-audio-${id}">Comm cam audio</label>
                 <select id="commentary-cam-audio-${id}">${camAudio}</select>
               </div>
             </div>
-            <p class="commentary-hint">Feeds need "Allow feed video". The picture feed must also be assigned to this user. Intercom talk always mutes On Air. Voice trigger is not available for commentary positions.</p>
+            <p class="commentary-hint">Feeds need "Allow feed video". The picture feed and the extra feed are assigned to this user automatically. Intercom talk always mutes On Air. Voice trigger is not available for commentary positions.</p>
+            <p class="commentary-hint commentary-warning" id="commentary-feed-gaps-${id}" role="status" ${gaps ? '' : 'hidden'}>${esc(gaps)}</p>
           </div>
         </form>
         <div class="bridge-config-actions"><span id="commentary-auto-save-${id}" class="auto-save-feedback" role="status" aria-live="polite"></span></div>
@@ -181,6 +187,9 @@
       if (payload.extraFeedId != null && payload.extraFeedId === payload.pictureFeedId) {
         throw new Error('The extra feed must differ from the picture feed');
       }
+      if (payload.camFeedId != null && [payload.pictureFeedId, payload.extraFeedId].includes(payload.camFeedId)) {
+        throw new Error('The comm cam feed must differ from the picture feed and the extra feed');
+      }
       if (camEnabled && payload.camFeedId == null) throw new Error('Choose a comm cam feed, or turn the comm cam off');
       if (payload.camFeedId != null && (payload.camAudio === 'b' || payload.camAudio === 'both') && !payload.onAirBTarget) {
         throw new Error('Comm cam audio uses On Air B: choose an On Air B target');
@@ -206,5 +215,5 @@
     };
   }
 
-  return { savedConfig, targetOptions, render, read, catalogPatch };
+  return { savedConfig, targetOptions, feedGapText, render, read, catalogPatch };
 });

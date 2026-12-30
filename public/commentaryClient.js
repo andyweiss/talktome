@@ -11,7 +11,7 @@
     if (!state?.selected) return 'OFF AIR';
     const label = state.outputs?.[state.selected]?.label || `On Air ${state.selected.toUpperCase()}`;
     if (state.live) return `ON AIR · ${label}`;
-    return `${label} muted · ${state.mutedBy === 'intercom' ? 'intercom' : 'cough'}`;
+    return `${label} muted · ${{ intercom: 'intercom', connection: 'no connection' }[state.mutedBy] || 'cough'}`;
   }
 
   // Styles of the separate picture window (it has no page stylesheet).
@@ -237,9 +237,6 @@
       }
       buttons.cough.classList.toggle('active', Boolean(next.cough));
       status.textContent = tallyText(next);
-      picture.classList.toggle('live', Boolean(next.live));
-      picture.classList.toggle('held', Boolean(next.selected && !next.live));
-      stage.dataset.camAudio = next.camAudioLive ? 'live' : 'off';
     }
 
     function apply(next) {

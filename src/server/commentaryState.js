@@ -61,7 +61,8 @@ function normalizeCommentaryConfig(raw = {}) {
 }
 
 // Returns a list of human-readable problems; empty when the config can be saved.
-function validateCommentaryConfig(config, { feeds = [], allowedTargets = null } = {}) {
+// camFeedsInUse: Map of feed id -> name of the other commentary position that sends it.
+function validateCommentaryConfig(config, { feeds = [], allowedTargets = null, camFeedsInUse = new Map() } = {}) {
   const errors = [];
   if (!config.enabled) return errors;
   const feedById = new Map(feeds.map(feed => [Number(feed.id), feed]));
@@ -77,6 +78,15 @@ function validateCommentaryConfig(config, { feeds = [], allowedTargets = null } 
     errors.push('The extra feed must differ from the picture feed');
   }
   checkFeed(config.camFeedId, 'Comm cam');
+  if (config.camFeedId != null) {
+    if (config.camFeedId === config.pictureFeedId || config.camFeedId === config.extraFeedId) {
+      errors.push('The comm cam feed must differ from the picture feed and the extra feed');
+    }
+    if (feedById.get(config.camFeedId)?.isBridge) errors.push('The comm cam feed is a Bridge endpoint');
+    if (camFeedsInUse.has(config.camFeedId)) {
+      errors.push(`The comm cam feed is already used by ${camFeedsInUse.get(config.camFeedId)}`);
+    }
+  }
   if (!config.outputs.a.target) errors.push('On Air A needs a target');
   if ((config.camAudio === 'b' || config.camAudio === 'both') && config.camFeedId != null && !config.outputs.b.target) {
     errors.push('Comm cam audio uses On Air B, but On Air B has no target');

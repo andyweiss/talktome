@@ -30,10 +30,12 @@ test('saved config is read from the user row', () => {
 });
 
 test('render escapes names, lists only video feeds and locks the switch for bridge users', () => {
-  const html = render({ id: 2, commentary_enabled: 0 }, { users, conferences, feeds, assignedFeedIds: new Set(['10']) });
+  const html = render({ id: 2, commentary_enabled: 0 }, { users, conferences, feeds });
   assert.match(html, /Stadium &lt;Clean&gt;/);
   assert.doesNotMatch(html, /Audio only/);
-  assert.match(html, /Comm Cam 1 \(not assigned\)/, 'picture feed list marks unassigned feeds');
+  assert.match(html, /id="commentary-feed-gaps-2" role="status" hidden/);
+  const gaps = render({ id: 2, commentary_enabled: 1, commentaryFeedGaps: [{ feed: 'Clean', production: 'Cup <1>' }] }, { users, feeds });
+  assert.match(gaps, /No picture in production &quot;Cup &lt;1&gt;&quot;: add the feed &quot;Clean&quot; to it\./);
   assert.match(html, /id="commentary-options-2" hidden/);
   assert.match(render({ id: 2, bridge_enabled: 1 }, { users }), /id="commentary-enabled-2" role="switch"  disabled/);
   assert.match(render({ id: 2, commentary_enabled: 1, commentary_onair_a_target: '{"type":"user","id":99}' }, { users }),
