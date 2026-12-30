@@ -84,3 +84,29 @@ test('deleted On Air targets are cleared, and feeds missing in a production are 
     `], { cwd: root, env: { ...process.env, TALKTOME_DATA_DIR: dir }, stdio: 'pipe' });
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
+
+test('managed feeds keep the position that was arranged for them', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'talktome-commentary-order-'));
+  try {
+    execFileSync(process.execPath, ['-e', `
+      const assert = require('node:assert/strict');
+      const db = require('./src/server/dbHandler');
+      const comm = Number(db.createUser('Comm', 'test-password'));
+      const dir = Number(db.createUser('Director', 'test-password'));
+      const tech = Number(db.createUser('Tech', 'test-password'));
+      const picture = Number(db.createFeed('Picture', 'test-password')), extra = Number(db.createFeed('Extra', 'test-password'));
+      const p = db.createProduction('One');
+      for (const id of [comm, dir, tech]) db.setProductionUser(p, id);
+      for (const id of [picture, extra]) db.setProductionFeed(p, id);
+      db.addProductionTarget(p, comm, 'user', dir); db.addProductionTarget(p, comm, 'user', tech);
+      db.updateUserCommentary(comm, { enabled: true, pictureFeedId: picture, extraFeedId: extra, onAirATarget: { type: 'user', id: dir } });
+      const names = () => db.getProductionTargets(comm, p).map(t => t.name).join(' ');
+      assert.equal(names(), 'Director Tech Picture Extra', 'behind the others until arranged');
+      const item = (targetType, targetId) => ({ targetType, targetId });
+      db.updateProductionTargetOrder(p, comm, [item('feed', picture), item('user', tech), item('feed', extra), item('user', dir)]);
+      assert.equal(names(), 'Picture Tech Extra Director');
+      const other = Number(db.createUser('New', 'test-password')); db.setProductionUser(p, other); db.addProductionTarget(p, comm, 'user', other);
+      assert.equal(names(), 'Picture Tech Extra Director New', 'new targets follow at the end');
+    `], { cwd: root, env: { ...process.env, TALKTOME_DATA_DIR: dir }, stdio: 'pipe' });
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});

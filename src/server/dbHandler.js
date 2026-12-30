@@ -948,7 +948,17 @@ function getProductionTargets(userId, productionId) {
     WHERE production_id = ? AND user_id = ?
   `).all(Number(productionId), Number(userId))
     .map(row => [`${row.target_type}:${row.target_id}`, row.color]));
-  return mergeBridgeTargets(manual, managed).map(target => {
+  const targets = mergeBridgeTargets(manual, managed);
+  if (managed.length) {
+    // Managed targets are not in the query above, but have a saved position too.
+    const positions = new Map(db.prepare(`
+      SELECT target_type, target_id, position FROM production_target_order
+      WHERE production_id = ? AND user_id = ?
+    `).all(Number(productionId), Number(userId)).map(row => [`${row.target_type}:${row.target_id}`, row.position]));
+    const position = target => positions.get(`${target.targetType}:${target.targetId}`) ?? Number.MAX_SAFE_INTEGER;
+    targets.sort((a, b) => position(a) - position(b));
+  }
+  return targets.map(target => {
     const color = colors.get(`${target.targetType}:${target.targetId}`);
     return targetColors.has(color) ? { ...target, color } : target;
   });

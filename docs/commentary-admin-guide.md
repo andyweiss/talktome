@@ -94,6 +94,8 @@ talk trigger:
   add them as target buttons.
 - In the matrix they show as a **grey dot** ("Feed of the commentary
   position"). Clicking it opens the user.
+- They can be arranged between the other buttons, in Admin or with **Edit
+  targets** in the client.
 - They cannot be removed by hand. Change the picture or extra feed in the
   commentary settings instead.
 - **They still have to be in the production.** In a production without the
