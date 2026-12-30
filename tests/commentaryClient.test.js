@@ -75,7 +75,7 @@ test('activating pins the picture, borrows the camera controls and publishes the
 test('buttons send intents and render the server state', () => {
   const { view, stage, intents } = setup();
   view.apply(config());
-  const [area, row] = stage.children;
+  const [area, , row] = stage.children;
   const [picture] = area.children;
   const [a, b, cough] = row.children;
   assert.equal(b.hidden, true, 'On Air B is hidden when not configured');
@@ -181,4 +181,15 @@ test('separate window: the picture moves out and comes back when the window clos
   assert.equal(view.setPictureMode('window'), 'docked', 'a blocked pop-up keeps the picture docked');
   assert.equal(area.children[0], picture);
   void calls;
+});
+
+test('without a microphone no button looks live', () => {
+  const { view, stage } = setup();
+  view.apply(config({ state: state({ selected: 'a', live: 'a' }) }));
+  const [, alert, row] = stage.children, [a] = row.children;
+  assert(a.classList.contains('live')); assert.equal(alert.hidden, true);
+  view.setMicAvailable(false);
+  assert(!a.classList.contains('live')); assert(a.classList.contains('selected')); assert.equal(alert.hidden, false);
+  view.setMicAvailable(true);
+  assert(a.classList.contains('live')); assert.equal(alert.hidden, true);
 });

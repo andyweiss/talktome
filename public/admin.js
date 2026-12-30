@@ -1202,6 +1202,8 @@ function initializeCommentaryForms() {
       if (fields) fields.hidden = !camToggle.checked;
     });
     syncExclusive();
+    module.syncFeedChoices(form, id);
+    form.addEventListener('change', () => module.syncFeedChoices(form, id));
 
     const identity = `commentary-${id}`;
     let saver = adminFormAutoSavers.get(identity);

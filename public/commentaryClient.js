@@ -38,7 +38,8 @@
     let mode = 'docked'; // 'docked' | 'window' (separate browser window)
     let popup = null;
     let popupTimer = null;
-    let area, picture, status, side, extra, camBox, buttons = {};
+    let area, picture, status, side, extra, camBox, micAlert, buttons = {};
+    let micAvailable = true;
     const pinned = { picture: null, extra: null };
     const moved = []; // camera preview borrowed from the feed banner
     let previewObserver = null;
@@ -113,7 +114,11 @@
       cough.addEventListener('blur', () => press(false));
       buttons.cough = cough;
       row.append(cough);
-      stage.append(area, row);
+      micAlert = el('div', 'commentary-alert', 'No microphone: you are not heard. Check the microphone in the settings.');
+      micAlert.id = 'commentary-mic-alert';
+      micAlert.setAttribute('role', 'alert');
+      micAlert.hidden = true;
+      stage.append(area, micAlert, row);
     }
 
     // The comm cam tile shows only while the camera sends (preview visible).
@@ -232,11 +237,20 @@
         button.querySelector('strong').textContent = info.label || `ON AIR ${output.toUpperCase()}`;
         const selected = next.selected === output;
         button.classList.toggle('selected', selected);
-        button.classList.toggle('live', selected && next.live === output);
+        button.classList.toggle('live', selected && next.live === output && micAvailable);
         button.setAttribute('aria-pressed', String(selected));
       }
       buttons.cough.classList.toggle('active', Boolean(next.cough));
       status.textContent = tallyText(next);
+    }
+
+    // Without a microphone no button may look live.
+    function setMicAvailable(available) {
+      if (available === micAvailable) return;
+      micAvailable = available;
+      if (micAlert) micAlert.hidden = available;
+      if (config && state) setState(state);
+      onLayoutChange();
     }
 
     function apply(next) {
@@ -270,6 +284,7 @@
     return {
       apply,
       setState,
+      setMicAvailable,
       setPictureMode,
       pictureMode: () => mode,
       isActive: () => Boolean(config),

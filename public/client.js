@@ -329,6 +329,8 @@ let playConnectionSoundsEnabled = hasServerDefaultClientSetting('playConnectionS
   : true;
 let audioProcessingReinitializePending = false;
 let refreshTalkProducerForAudioProcessingChange = null;
+// A commentary position keeps its microphone open; set up with the commentary view.
+const commentaryMic = { keepsOpen: () => false, check: () => {} };
 let ensureWarmTalkProducerAfterMicAccess = () => Promise.resolve(null);
 let leftHandModeEnabled = hasServerDefaultClientSetting('leftHandMode')
   ? serverDefaultClientSettings.leftHandMode === true
@@ -2235,8 +2237,10 @@ function stopInputMonitor() {
   }
 
   if (producer && !producer.closed) {
-    if (micTrack) micTrack.enabled = false;
-    if (userProcessingChain?.outputTrack) userProcessingChain.outputTrack.enabled = false;
+    if (!commentaryMic.keepsOpen()) {
+      if (micTrack) micTrack.enabled = false;
+      if (userProcessingChain?.outputTrack) userProcessingChain.outputTrack.enabled = false;
+    }
     destroyUserMeterMonitorChain();
     return;
   }
@@ -3138,7 +3142,7 @@ async function warmReceiveAudioSession(reason = 'receive-audio-session') {
   if (!shouldKeepReceiveAudioSessionWarm()) return micTrack;
   if (!navigator.mediaDevices?.getUserMedia) return micTrack;
   if (micTrack?.readyState === 'live') {
-    if (!settingsMenuOpen && !(voiceTriggerEnabled && isOperatorSession())) {
+    if (!settingsMenuOpen && !(voiceTriggerEnabled && isOperatorSession()) && !commentaryMic.keepsOpen()) {
       try { micTrack.enabled = false; } catch {}
     }
     keepMicTrackWarmForReceiveAudio(reason);
@@ -3565,6 +3569,7 @@ document.addEventListener("DOMContentLoaded", () => {
       clientLocalStorage.setItem('audioQualityProfile', qualitySelect.value);
       persistUserAudioSettingsHandler();
       cleanupMicTrack();
+      commentaryMic.check();
       if (voiceTriggerEnabled) {
         startVoiceTriggerMonitoring();
       }
@@ -3674,6 +3679,7 @@ document.addEventListener("DOMContentLoaded", () => {
       }
     } else {
       cleanupMicTrack();
+      commentaryMic.check();
       if (voiceTriggerEnabled) {
         startVoiceTriggerMonitoring();
       }
@@ -4170,9 +4176,16 @@ document.addEventListener("DOMContentLoaded", () => {
   }
 
   // Keeps the talk producer and mic running for a commentary position. The
-  // server pauses forwarding whenever nothing may be heard.
+  // server pauses forwarding whenever nothing may be heard. A stopped or
+  // changed microphone needs a new producer.
   async function ensureCommentaryMicLive(reason = 'commentary') {
     if (!commentaryActive() || !mediaInitialized) return;
+    if (producer && !producer.closed && (micTrack?.readyState !== 'live' || producer.track?.readyState !== 'live')) {
+      const replaced = producer;
+      producer = null; // the new one is only created when there is none
+      notifyServerProducerClosed(replaced.id, { context: 'commentary-mic-replaced' });
+      replaced.close();
+    }
     const talkProducer = producer && !producer.closed ? producer : await ensureWarmTalkProducer(reason);
     if (!commentaryActive() || !talkProducer || talkProducer.closed) return;
     if (micTrack) micTrack.enabled = true;
@@ -4180,6 +4193,34 @@ document.addEventListener("DOMContentLoaded", () => {
     try { if (talkProducer.paused) talkProducer.resume(); } catch {}
     await syncCommentaryCamAudio();
   }
+
+  function isCommentaryMicLive() {
+    return Boolean(producer && !producer.closed && !producer.paused && producer.track?.readyState === 'live' && producer.track.enabled
+      && micTrack?.readyState === 'live' && micTrack.enabled);
+  }
+
+  // Many actions switch the microphone off for normal users: closing the
+  // settings, another device or audio profile, an unplugged headset. A
+  // commentator may be on air, so check every second and repair it. If that
+  // fails, the view says so instead of showing a red button without sound.
+  let commentaryMicCheckRunning = false;
+  let commentaryMicFailures = 0;
+  async function checkCommentaryMic() {
+    if (commentaryMicCheckRunning || !commentaryActive() || !commentaryMediaReady()) return;
+    commentaryMicCheckRunning = true;
+    try {
+      if (!isCommentaryMicLive()) await ensureCommentaryMicLive('commentary-mic-check');
+    } catch (error) {
+      console.warn('Commentary microphone could not be restarted:', error);
+    } finally {
+      commentaryMicCheckRunning = false;
+    }
+    commentaryMicFailures = isCommentaryMicLive() ? 0 : commentaryMicFailures + 1;
+    commentaryView.setMicAvailable(commentaryMicFailures < 3);
+  }
+  commentaryMic.keepsOpen = commentaryActive;
+  commentaryMic.check = () => { checkCommentaryMic(); };
+  if (commentaryView) setInterval(checkCommentaryMic, 1000);
 
   function closeCommentaryCamAudio() {
     const current = commentaryCamAudio;

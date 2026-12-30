@@ -89,7 +89,8 @@ video connection: for live commentary, compare it with the venue.
 ### 4. Comm cam
 
 Create a feed for each commentator, assign it to the director and choose it as
-**Comm cam feed**. Choose which sound goes with it (On Air A, B, both, or the
+**Comm cam feed**. It must be another feed than the extra feed: the extra feed is
+a picture the commentator receives, the comm cam feed is the one they send. Choose which sound goes with it (On Air A, B, both, or the
 permanent microphone). A feed that is a Bridge input cannot be used.
 
 To bring the comm cam back into an OB van, open Talktome in a browser as a user
@@ -183,6 +184,7 @@ desk.
 |---|---|
 | No signal on the line although the button is red | Is the Bridge connected (**Admin → Status**)? Output device and channel? Is the user of the line the On Air target? |
 | Button is dark red | Muted: Cough is held (also from Companion), the commentator talks on the intercom, or there is no connection |
+| "No microphone" at the position | Headset unplugged or taken by the system. The position checks its microphone every second and goes on by itself when it is back |
 | Other voices on the line | Somebody has the line as a target. Clear its column in the matrix |
 | Commentators hear themselves | The return or the picture sound is not N-1 |
 | Sound has gaps | Network: use a cable, choose the "Standard" audio profile, check **Admin → Status** for lost packets |

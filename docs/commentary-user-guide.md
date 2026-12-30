@@ -180,6 +180,7 @@ another window while holding the Cough key, Cough is released.
 |---|---|
 | The main picture says "No picture" | The picture feed is not sending, or it is not available to you. Ask your administrator. |
 | The main picture says "No picture feed configured" | No picture feed is set up for your position. Ask your administrator. |
+| "No microphone: you are not heard" | The headset was unplugged or the browser lost the microphone. Plug it in again, or choose another one in the settings. The sound returns by itself. |
 | No camera to choose, or no comm cam preview | The comm cam is switched off for your position, or the browser has no camera permission. Check the camera permission in the browser's address bar. |
 | An On Air button is missing | On Air B only appears when the administrator has set it up. |
 | The separate picture window does not open | Allow pop-up windows for this page in the browser, then double-click the picture again. |

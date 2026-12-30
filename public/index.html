@@ -2689,7 +2689,17 @@
         -webkit-user-select: none;
         touch-action: none;
       }
-      .commentary-btn[hidden] { display: none; }
+      .commentary-btn[hidden],
+      .commentary-alert[hidden] { display: none; }
+      .commentary-alert {
+        flex: none;
+        padding: 0.5rem 0.75rem;
+        border-radius: 8px;
+        background: #facc15;
+        color: #111827;
+        font-weight: 700;
+        text-align: center;
+      }
       .commentary-btn strong { font-size: clamp(0.95rem, 2.4vw, 1.4rem); letter-spacing: 0.02em; line-height: 1.15; text-align: center; overflow-wrap: anywhere; }
       .commentary-btn:focus-visible { outline: 2px solid #93c5fd; outline-offset: 2px; }
       .commentary-onair.selected { background: #7f1d1d; border-color: #dc2626; }

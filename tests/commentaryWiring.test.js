@@ -67,3 +67,9 @@ test('server: deleting users, conferences and feeds refreshes running commentary
     assert.match(server, new RegExp(`${call}\\(req\\.params\\.id\\);\\s*refreshAllCommentary\\(`), call);
   }
 });
+
+test('client: nothing switches off the microphone of a commentary position', () => {
+  assert.match(between(client, 'function stopInputMonitor()', 'cleanupMicTrack();'), /if \(!commentaryMic\.keepsOpen\(\)\) \{\s*if \(micTrack\) micTrack\.enabled = false;/);
+  assert.equal(client.split('commentaryMic.check();').length - 1, 2, 'another device or audio profile restarts it at once');
+  assert.match(client, /setInterval\(checkCommentaryMic, 1000\)/);
+});

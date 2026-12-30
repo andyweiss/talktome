@@ -71,7 +71,7 @@ missing, the reason is shown next to the block and nothing is saved.
 | **On Air B · target** | Optional. Without a target, the B button is hidden. |
 | **On Air B · Button label** | As for A. |
 | **Comm cam** | Switch. Off: no camera, no comm cam feed, the commentator gets no camera choice. |
-| **Comm cam → feed** | The feed under which the comm cam is published. Every commentator needs their own feed: not the picture or extra feed, not a Bridge input, not the comm cam of someone else. |
+| **Comm cam feed** | The feed under which the comm cam is published. Every commentator needs their own feed: not the picture or extra feed, not a Bridge input, not the comm cam of someone else. |
 | **Comm cam audio** | Which audio is sent with the comm cam (see below). |
 
 ### 4. Assign the comm cam feed to the people who need it
@@ -237,6 +237,7 @@ restored with it.
 
 | Problem | Cause and fix |
 |---|---|
+| "Not saved: … is chosen as … and as …" | One feed is chosen twice, for example as extra feed (received) and as comm cam feed (sent). Create a separate feed for each. Until then **no** change of the block is saved. |
 | Commentator sees "No picture" | The picture feed is not sending (feed browser without camera, feed stopped), **Allow feed video** is off, or the feed is not in the commentator's production. |
 | Commentator sees "No picture feed configured" | No picture feed set in the commentary settings. |
 | On Air A is pressed, but nobody hears it | Check the On Air A target. A user target must be logged in; a conference needs members who listen. |

@@ -59,3 +59,19 @@ test('read builds the API payload and validates On Air targets', () => {
   assert.equal(read(form({ ...values, 'commentary-enabled-2': { checked: false }, 'commentary-onair-a-target-2': { value: '' } }), 2).enabled, false,
     'turning it off needs no targets');
 });
+
+test('a feed can only be chosen once, and an old double choice is explained', () => {
+  const { syncFeedChoices } = require('../public/adminCommentary');
+  const select = value => ({ value, options: ['', '1', '2', '3'].map(id => ({ value: id, textContent: id ? `Feed ${id}` : 'None', dataset: {}, disabled: false })) });
+  const fields = { 'picture-feed': select('1'), 'extra-feed': select('2'), 'cam-feed': select('2'), 'cam-enabled': { checked: true }, 'feed-conflict': { hidden: true, textContent: '' } };
+  const form = { querySelector: query => fields[query.replace('#commentary-', '').replace('-7', '')] };
+  assert.match(syncFeedChoices(form, 7), /"Feed 2" is chosen as extra feed and as comm cam feed/);
+  assert.equal(fields['feed-conflict'].hidden, false);
+  fields['cam-feed'].value = '3';
+  assert.equal(syncFeedChoices(form, 7), '');
+  assert.equal(fields['feed-conflict'].hidden, true);
+  const taken = fields['extra-feed'].options[3];
+  assert.deepEqual([taken.disabled, taken.textContent], [true, 'Feed 3 (comm cam feed)']);
+  fields['cam-enabled'].checked = false; syncFeedChoices(form, 7);
+  assert.deepEqual([taken.disabled, taken.textContent], [false, 'Feed 3'], 'free again when the comm cam is off');
+});

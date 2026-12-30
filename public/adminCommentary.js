@@ -97,11 +97,11 @@
           <div class="bridge-config-options commentary-options" id="commentary-options-${id}" ${config.enabled ? '' : 'hidden'}>
             <div class="bridge-channel-row commentary-row commentary-row--even">
               <div class="field-group">
-                <label for="commentary-picture-feed-${id}">Picture feed</label>
+                <label for="commentary-picture-feed-${id}">Picture feed · large picture, received</label>
                 ${renderFeedSelect(`commentary-picture-feed-${id}`, feeds, config.pictureFeedId)}
               </div>
               <div class="field-group">
-                <label for="commentary-extra-feed-${id}">Extra feed (optional)</label>
+                <label for="commentary-extra-feed-${id}">Extra feed · second picture, received (optional)</label>
                 ${renderFeedSelect(`commentary-extra-feed-${id}`, feeds, config.extraFeedId)}
               </div>
             </div>
@@ -141,7 +141,7 @@
             </label>
             <div class="bridge-channel-row commentary-row" id="commentary-cam-fields-${id}" ${config.camFeedId != null ? '' : 'hidden'}>
               <div class="field-group">
-                <label for="commentary-cam-feed-${id}">Comm cam → feed</label>
+                <label for="commentary-cam-feed-${id}">Comm cam feed · sent by this commentator</label>
                 ${renderFeedSelect(`commentary-cam-feed-${id}`, feeds, config.camFeedId)}
               </div>
               <div class="field-group">
@@ -149,6 +149,7 @@
                 <select id="commentary-cam-audio-${id}">${camAudio}</select>
               </div>
             </div>
+            <p class="commentary-hint commentary-warning" id="commentary-feed-conflict-${id}" role="alert" hidden></p>
             <p class="commentary-hint">Feeds need "Allow feed video". The picture feed and the extra feed are assigned to this user automatically. Intercom talk always mutes On Air. Voice trigger is not available for commentary positions.</p>
             <p class="commentary-hint commentary-warning" id="commentary-feed-gaps-${id}" role="status" ${gaps ? '' : 'hidden'}>${esc(gaps)}</p>
           </div>
@@ -156,6 +157,29 @@
         <div class="bridge-config-actions"><span id="commentary-auto-save-${id}" class="auto-save-feedback" role="status" aria-live="polite"></span></div>
       </div>
     `;
+  }
+
+  // A feed has one use: large picture, second picture or comm cam. Feeds that
+  // are taken cannot be chosen, and an old double choice is explained.
+  const FEED_USES = [['picture-feed', 'picture feed'], ['extra-feed', 'extra feed'], ['cam-feed', 'comm cam feed']];
+  function syncFeedChoices(form, userId) {
+    const el = name => form.querySelector(`#commentary-${name}-${userId}`);
+    const camEnabled = Boolean(el('cam-enabled')?.checked);
+    const chosen = FEED_USES.map(([name, use]) => ({ use, select: el(name), value: name === 'cam-feed' && !camEnabled ? '' : el(name)?.value || '' }));
+    let conflict = '';
+    for (const { select, value, use } of chosen) {
+      if (!select) continue;
+      for (const option of select.options) {
+        const other = option.value && chosen.find(entry => entry.select !== select && entry.value === option.value);
+        option.disabled = Boolean(other) && option.value !== select.value;
+        option.dataset.name ??= option.textContent;
+        option.textContent = other && option.disabled ? `${option.dataset.name} (${other.use})` : option.dataset.name;
+        if (other && value === option.value) conflict ||= `Not saved: "${option.dataset.name}" is chosen as ${use} and as ${other.use}. Create one feed for each and choose another one here.`;
+      }
+    }
+    const warning = el('feed-conflict');
+    if (warning) { warning.textContent = conflict; warning.hidden = !conflict; }
+    return conflict;
   }
 
   function toTarget(value) {
@@ -215,5 +239,5 @@
     };
   }
 
-  return { savedConfig, targetOptions, feedGapText, render, read, catalogPatch };
+  return { savedConfig, targetOptions, feedGapText, syncFeedChoices, render, read, catalogPatch };
 });

@@ -835,8 +835,8 @@
         font-size: 0.85rem;
       }
 
-      .commentary-row--even {
-        grid-template-columns: repeat(2, minmax(0, 1fr));
+      .commentary-options .commentary-hint {
+        grid-column: 1 / -1;
       }
 
       .commentary-warning {
@@ -973,6 +973,10 @@
         grid-column: 1 / -1;
         grid-template-columns: minmax(0, 1fr) minmax(8rem, 12rem);
         gap: 0.5rem;
+      }
+
+      .bridge-channel-row.commentary-row--even {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
       }
 
       .bridge-channel-row .field-group:first-child {
